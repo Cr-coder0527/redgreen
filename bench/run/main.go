@@ -254,7 +254,8 @@ func runApp(root, bin, appDir string) (AppReport, error) {
 	if err := applyOverlay(filepath.Join(appDir, "fixed"), work); err != nil {
 		return AppReport{}, fmt.Errorf("apply fixed overlay: %w", err)
 	}
-	if _, err := runCmd(bin, work, "lock", "--verify", work); err != nil {
+	if _, err := runCmd(bin, work, "lock", "--verify", work); err != nil && !strings.Contains(err.Error(), "still red") {
+		// a red test is a result to score, not a failed run.
 		return AppReport{}, fmt.Errorf("lock --verify: %w", err)
 	}
 	verifyStates, err := loadStatus(filepath.Join(work, ".redgreen", "tests", "status.json"))
