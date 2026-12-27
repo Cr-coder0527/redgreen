@@ -38,11 +38,12 @@ async function waitReady() {
 }
 
 (async () => {
-  const out = { ready: false, before: {}, write: {}, after: {} };
+  const out = { ready: false, before: {}, control: {}, write: {}, after: {} };
   try {
     out.ready = await waitReady();
     if (out.ready) {
       out.before = await send("GET", spec.readPath);
+      out.control = await send("GET", spec.readPath);
       const body = ["POST", "PUT", "PATCH"].includes(spec.method) ? {} : undefined;
       out.write = await send(spec.method, spec.path, body);
       out.after = await send("GET", spec.readPath);
@@ -66,13 +67,14 @@ type probeSpec struct {
 
 // probeResult is the probe's single JSON line on stdout.
 type probeResult struct {
-	Ready  bool     `json:"ready"`
-	Error  string   `json:"error,omitempty"`
-	Before Response `json:"before"`
-	Write  Response `json:"write"`
-	After  Response `json:"after"`
+	Ready   bool     `json:"ready"`
+	Error   string   `json:"error,omitempty"`
+	Before  Response `json:"before"`
+	Control Response `json:"control"`
+	Write   Response `json:"write"`
+	After   Response `json:"after"`
 }
 
 func (p probeResult) observation() Observation {
-	return Observation{Ready: p.Ready, Error: p.Error, Before: p.Before, Write: p.Write, After: p.After}
+	return Observation{Ready: p.Ready, Error: p.Error, Before: p.Before, Control: p.Control, Write: p.Write, After: p.After}
 }
