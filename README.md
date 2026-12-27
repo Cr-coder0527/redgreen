@@ -40,6 +40,22 @@ Needs Go 1.23+ and Docker.
 go install github.com/Munawarhussain729/redgreen/cmd/redgreen@latest
 ```
 
+### From a release binary
+
+Each tagged release attaches `redgreen_<version>_<os>_<arch>.tar.gz` for linux and darwin,
+amd64 and arm64, plus `checksums.txt`. Replace the version and platform in this example:
+
+```
+VERSION=0.6.0
+PLATFORM=linux_amd64
+BASE=https://github.com/Munawarhussain729/redgreen/releases/download/v$VERSION
+curl -fsSLO "$BASE/redgreen_${VERSION}_${PLATFORM}.tar.gz"
+curl -fsSLO "$BASE/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt     # on macOS: shasum -a 256 --ignore-missing -c checksums.txt
+tar -xzf "redgreen_${VERSION}_${PLATFORM}.tar.gz" redgreen
+sudo install -m 0755 redgreen /usr/local/bin/redgreen
+```
+
 ## Try it
 
 ```
@@ -58,6 +74,59 @@ that it is still running. Results go to stdout.
 Everything is written under `.redgreen/` in the scanned directory. Add it to `.gitignore`,
 or commit `.redgreen/tests/` if you want the regression tests in your repo. redgreen refuses
 to run if `.redgreen` or anything inside it is a symlink.
+
+## CI
+
+The repository ships a composite GitHub Action at `action.yml`. It builds redgreen from its own
+source at the action's ref, then runs `redgreen check` on a path. It uploads
+`.redgreen/report.sarif` to code scanning, adds `.redgreen/report.md` to the job summary, and
+fails the job with check's exit code: `0` pass, `1` new or still-red findings, `2` could not
+complete.
+
+| Input         | Default | Meaning                                                                                  |
+|---------------|---------|------------------------------------------------------------------------------------------|
+| `path`        | `.`     | Directory to check, relative to the workspace                                            |
+| `verify`      | `true`  | `true` runs the saved lock tests too; `false` passes `--no-verify`                       |
+| `upload-sarif`| `true`  | Upload the SARIF report to code scanning (needs `security-events: write`)                |
+
+The output `exit-code` holds check's exit code.
+
+```yaml
+name: redgreen
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: Munawarhussain729/redgreen@v0.6.0
+        with:
+          path: .
+```
+
+Pin the action to a release tag or to a full commit SHA.
+
+Permissions: `contents: read` is enough to check. `security-events: write` is needed only for the
+SARIF upload. On pull requests from forks the token cannot write code scanning results, so the
+upload step logs a warning and the job result still follows check's exit code.
+
+Do not run this action from `pull_request_target`. The lock tests are shell scripts from the
+checked-out repository. Under `pull_request_target` they would run with a write-scoped token and
+repository secrets against code from a fork. Use `pull_request` as in the example.
+
+### Install in CI without the action
+
+Use the release binary in a job when you do not want the composite action. Follow the
+[release binary steps](#from-a-release-binary) and then run `redgreen check <path>` yourself.
 
 ## MCP server
 
