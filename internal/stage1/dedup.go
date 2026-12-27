@@ -11,6 +11,7 @@ import (
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
 	"github.com/Munawarhussain729/redgreen/internal/fingerprint"
+	"github.com/Munawarhussain729/redgreen/internal/scrub"
 )
 
 // Fingerprint returns the id of a finding considered on its own. Ids are
@@ -50,7 +51,7 @@ func Dedup(fs []finding.Finding) []finding.Finding {
 		if len(idx) < 2 {
 			continue
 		}
-		if strings.HasPrefix(k, kindSecret) && sameToolTwice(fs, idx) {
+		if strings.HasPrefix(k, kindSecret) && (sameToolTwice(fs, idx) || severalOnLine(fs, idx)) {
 			continue
 		}
 		for _, i := range idx[1:] {
@@ -90,6 +91,17 @@ func Dedup(fs []finding.Finding) []finding.Finding {
 		return a.RuleID < b.RuleID
 	})
 	return out
+}
+
+// severalOnLine reports whether a snippet shows more than one secret, in which
+// case two scanners may each be reporting a different one.
+func severalOnLine(fs []finding.Finding, idx []int) bool {
+	for _, i := range idx {
+		if strings.Count(scrub.Snippet(fs[i].Properties["snippet"]), scrub.Placeholder) > 1 {
+			return true
+		}
+	}
+	return false
 }
 
 // Link key kinds. Keys of different kinds never collide, because each
@@ -218,7 +230,11 @@ func sameToolTwice(fs []finding.Finding, idx []int) bool {
 // finding its id is derived from.
 func mergeGroup(fs []finding.Finding, idx []int) (finding.Finding, finding.Finding) {
 	if len(idx) == 1 {
-		return fs[idx[0]], fs[idx[0]]
+		f := fs[idx[0]]
+		if _, ok := parseDep(f); ok {
+			return f, canonical(kindDep, []finding.Finding{f}, f)
+		}
+		return f, f
 	}
 	members := make([]finding.Finding, 0, len(idx))
 	for _, i := range idx {
@@ -274,7 +290,9 @@ func mergeGroup(fs []finding.Finding, idx []int) (finding.Finding, finding.Findi
 	}
 
 	identity := out
-	if kind != "" && len(tools) > 1 {
+	// a dependency issue is named by package and advisory, so it keeps one id
+	// whichever scanners happened to report it
+	if kind == kindDep || (kind != "" && len(tools) > 1) {
 		identity = canonical(kind, members, surv)
 	}
 	return out, identity

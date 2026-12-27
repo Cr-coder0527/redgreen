@@ -89,6 +89,8 @@ type snippet struct {
 	Text string `json:"text"`
 }
 
+var validID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 // Parse reads a SARIF report and returns one finding per result. Each
 // finding's ID is derived from its content (see fingerprint.IDs), so the
 // ids are the same whether or not the report carries partial fingerprints.
@@ -101,12 +103,20 @@ func Parse(data []byte) ([]finding.Finding, error) {
 	for _, r := range rep.Runs {
 		meta := ruleMeta(r.Tool.Driver.Rules)
 		for _, res := range r.Results {
-			out = append(out, toFinding(r.Tool.Driver.Name, res, meta))
+			f := toFinding(r.Tool.Driver.Name, res, meta)
+			// a report redgreen wrote carries the id assigned when scanner
+			// results were merged, which the survivor alone cannot rebuild
+			if id := res.PartialFingerprints["redgreen/"+fingerprint.Version]; validID.MatchString(id) {
+				f.ID = id
+			}
+			out = append(out, f)
 		}
 	}
 	ids := fingerprint.IDs(out)
 	for i := range out {
-		out[i].ID = ids[i]
+		if out[i].ID == "" {
+			out[i].ID = ids[i]
+		}
 	}
 	return out, nil
 }
@@ -304,7 +314,11 @@ func Write(findings []finding.Finding) ([]byte, error) {
 			ruleIdx[f.Tool][f.RuleID] = true
 		}
 		res := fromFinding(f)
-		res.PartialFingerprints = map[string]string{"redgreen/" + fingerprint.Version: ids[n]}
+		id := f.ID
+		if !validID.MatchString(id) {
+			id = ids[n]
+		}
+		res.PartialFingerprints = map[string]string{"redgreen/" + fingerprint.Version: id}
 		rep.Runs[i].Results = append(rep.Runs[i].Results, res)
 	}
 	data, err := json.MarshalIndent(rep, "", "  ")

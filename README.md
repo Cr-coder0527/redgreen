@@ -251,6 +251,9 @@ will vary with project size and network speed.
 - Finding ids come from the flagged code, so they survive line moves. Editing that line, renaming
   the file, or adding an identical line above it gives a new id. Ids from 0.5.x do not carry over:
   run `scan`, `prove` and `lock` again after upgrading.
+- A baseline accepts a flagged line, not a particular value or position. Replacing a baselined
+  secret with another on the same line, or fixing one of several identical lines while adding the
+  same line elsewhere in the file, is not reported as new.
 - Generated tests are POSIX shell and read files; they do not exercise a running app.
 - Generated secret and pattern tests count matching lines in the whole file, not a fixed line
   number, so adding or moving lines does not turn them green. When several identical lines
