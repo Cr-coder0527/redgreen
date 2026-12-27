@@ -72,7 +72,22 @@ func runLock(ctx context.Context, args []string) int {
 	if len(s.Rejected) > 0 && !verify {
 		return 1
 	}
+	if verify && s.red() > 0 {
+		fmt.Fprintf(os.Stderr, "lock: %d test(s) still red\n", s.red())
+		return 1
+	}
 	return 0
+}
+
+// red counts the saved tests that are still failing.
+func (s *lockSummary) red() int {
+	n := 0
+	for _, sv := range s.Saved {
+		if sv.State == locktest.StateRed {
+			n++
+		}
+	}
+	return n
 }
 
 // lockDir generates regression tests for confirmed proofs, or re-runs
