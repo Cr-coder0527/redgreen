@@ -151,7 +151,32 @@ func verifyForCheck(ctx context.Context, dir string, verify bool) ([]locktest.Sa
 	if err != nil {
 		return nil, err
 	}
+	if err := allTestsRecorded(dir, s.Saved); err != nil {
+		return nil, err
+	}
 	return s.Saved, nil
+}
+
+// allTestsRecorded stops the check when a test script has no status entry: it
+// would never run, so editing status.json could silence a red test.
+func allTestsRecorded(dir string, saved []locktest.Saved) error {
+	known := map[string]bool{}
+	for _, s := range saved {
+		known[filepath.Base(s.Path)] = true
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, testsDirRel))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".sh") && !known[e.Name()] {
+			return fmt.Errorf("%s/%s has no entry in status.json; run `redgreen lock` again or delete it", testsDirRel, e.Name())
+		}
+	}
+	return nil
 }
 
 func hasTestFiles(dir string) (bool, error) {
@@ -251,7 +276,7 @@ func issueFor(id string, f *finding.Finding, reason string) Issue {
 	iss.Line = f.Location.StartLine
 	if f.Proof != nil {
 		iss.Verdict = f.Proof.Verdict
-		iss.Evidence = f.Proof.Evidence
+		iss.Evidence = clip(scrub.Snippet(f.Proof.Evidence))
 	}
 	if iss.Evidence == "" {
 		iss.Evidence = clip(scrub.Message(f.Message))

@@ -155,6 +155,12 @@ Permissions: `contents: read` is enough to check. `security-events: write` is ne
 SARIF upload. On pull requests from forks the token cannot write code scanning results, so the
 upload step logs a warning and the job result still follows check's exit code.
 
+On pull requests the action reads the baseline from the base branch, so a pull request cannot
+accept its own findings. Commit the first baseline to the base branch, or set
+`trust-head-baseline: "true"` if you would rather review baseline changes yourself. Protect
+`.redgreen-baseline.json` and `.redgreen/tests/` with CODEOWNERS: a pull request can still edit
+or delete saved tests. Saved tests run with only `PATH`, `HOME`, `TMPDIR` and locale variables.
+
 Do not run this action from `pull_request_target`. The lock tests are shell scripts from the
 checked-out repository. Under `pull_request_target` they would run with a write-scoped token and
 repository secrets against code from a fork. Use `pull_request` as in the example.

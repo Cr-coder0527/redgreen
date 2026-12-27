@@ -76,6 +76,7 @@ func shellExecutor(ctx context.Context, dir string, argv []string) (int, string,
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
+	cmd.Env = testEnv()
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -88,6 +89,18 @@ func shellExecutor(ctx context.Context, dir string, argv []string) (int, string,
 		return ee.ExitCode(), out.String(), nil
 	}
 	return 0, out.String(), err
+}
+
+// testEnv is all a saved test gets. The scripts come from the repository, so
+// tokens in the caller's environment must not reach them.
+func testEnv() []string {
+	env := []string{}
+	for _, k := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
 }
 
 // generatorSet builds a Test from a confirmed proof. A generator.Registry

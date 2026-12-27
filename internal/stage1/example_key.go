@@ -1,6 +1,7 @@
 package stage1
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,7 +45,7 @@ func dropExampleKeyFindings(src string, found []finding.Finding) []finding.Findi
 		}
 		ls, ok := lines[f.Location.Path]
 		if !ok {
-			data, err := os.ReadFile(filepath.Join(src, f.Location.Path))
+			data, err := readInside(src, f.Location.Path)
 			if err == nil {
 				ls = strings.Split(string(data), "\n")
 			}
@@ -56,6 +57,23 @@ func dropExampleKeyFindings(src string, found []finding.Finding) []finding.Findi
 		out = append(out, f)
 	}
 	return out
+}
+
+// readInside reads a project file, refusing any symlink on the way so a
+// scanner-reported path cannot reach outside the project.
+func readInside(root, rel string) ([]byte, error) {
+	p := root
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/") {
+		p = filepath.Join(p, part)
+		info, err := os.Lstat(p)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symlink", rel)
+		}
+	}
+	return os.ReadFile(p)
 }
 
 // isSecretScanFinding limits the example-key rule to credential findings.
