@@ -1,0 +1,124 @@
+name: redgreen check
+description: >-
+  Run redgreen check on a directory, upload the SARIF report to code scanning,
+  add the Markdown report to the job summary, and fail with redgreen's exit code
+  (0 pass, 1 new or still-red findings, 2 could not complete).
+
+inputs:
+  path:
+    description: Directory to check, relative to the workspace.
+    required: false
+    default: "."
+  verify:
+    description: >-
+      "true" runs the saved lock tests as part of the check. "false" passes
+      --no-verify.
+    required: false
+    default: "true"
+  upload-sarif:
+    description: >-
+      "true" uploads .redgreen/report.sarif to code scanning. Needs
+      security-events: write. Upload failures (for example on fork pull requests)
+      are reported as warnings and do not fail the job.
+    required: false
+    default: "true"
+
+outputs:
+  exit-code:
+    description: Exit code of redgreen check (0, 1 or 2).
+    value: ${{ steps.check.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+
+    - name: Build redgreen from the action source
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: go build -trimpath -o "$RUNNER_TEMP/redgreen" ./cmd/redgreen
+
+    - name: Validate inputs
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_VERIFY: ${{ inputs.verify }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+      run: |
+        case "$INPUT_VERIFY" in
+          true|false) ;;
+          *) echo "::error::verify must be \"true\" or \"false\"" >&2; exit 2 ;;
+        esac
+        case "$INPUT_UPLOAD_SARIF" in
+          true|false) ;;
+          *) echo "::error::upload-sarif must be \"true\" or \"false\"" >&2; exit 2 ;;
+        esac
+        case "$INPUT_PATH" in
+          ""|-*) echo "::error::path must be a directory name and must not start with -" >&2; exit 2 ;;
+        esac
+        if [ ! -d "$INPUT_PATH" ]; then
+          echo "::error::path is not a directory: $INPUT_PATH" >&2
+          exit 2
+        fi
+
+    - name: Run redgreen check
+      id: check
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_VERIFY: ${{ inputs.verify }}
+      run: |
+        args=(check)
+        if [ "$INPUT_VERIFY" = "false" ]; then
+          args+=(--no-verify)
+        fi
+        args+=("$INPUT_PATH")
+
+        # Keep going on exit 1 and 2 so the report is uploaded and summarised;
+        # the last step fails the job with this code.
+        set +e
+        "$RUNNER_TEMP/redgreen" "${args[@]}"
+        code=$?
+        set -e
+
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ -f "$INPUT_PATH/.redgreen/report.sarif" ]; then
+          echo "sarif-file=$INPUT_PATH/.redgreen/report.sarif" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Upload SARIF to code scanning
+      if: always() && inputs.upload-sarif == 'true' && steps.check.outputs.sarif-file != ''
+      uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+      continue-on-error: true
+      with:
+        sarif_file: ${{ steps.check.outputs.sarif-file }}
+        category: redgreen
+
+    - name: Add report to job summary
+      if: always()
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+      run: |
+        report="$INPUT_PATH/.redgreen/report.md"
+        if [ -f "$report" ]; then
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "redgreen wrote no report at $report" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Fail with redgreen's exit code
+      if: always()
+      shell: bash
+      env:
+        CHECK_EXIT: ${{ steps.check.outputs.exit-code }}
+      run: |
+        code="${CHECK_EXIT:-2}"
+        case "$code" in
+          0) exit 0 ;;
+          *) echo "::error::redgreen check exited with $code" >&2; exit "$code" ;;
+        esac
