@@ -148,7 +148,12 @@ will vary with project size and network speed.
   `scan`, `prove` and `lock`.
 - `redgreen lock --verify` runs only `sh` on scripts inside `.redgreen/tests/` and ignores
   any command stored in `status.json`; the scripts themselves still come from the project,
-  so read them before running on code you do not trust.
+  so read them before running on code you do not trust. It exits non-zero while any test is
+  red or cannot run, so it can gate CI.
+- Secret values are not written under `.redgreen/`: findings, proofs, triage state, reports
+  and generated tests hold a `<redacted>` placeholder in place of a detected value. State
+  written by 0.5.1 may still hold one, so delete `.redgreen/` and run `scan`, `prove` and
+  `lock` again after upgrading.
 - `.redgreen/` holds scan results and generated tests for the project. Add it to your
   `.gitignore` unless you want to commit the tests.
 

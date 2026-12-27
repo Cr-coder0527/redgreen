@@ -12,6 +12,7 @@ import (
 	"github.com/Munawarhussain729/redgreen/internal/locktest/store"
 	"github.com/Munawarhussain729/redgreen/internal/proof"
 	"github.com/Munawarhussain729/redgreen/internal/report"
+	"github.com/Munawarhussain729/redgreen/internal/scrub"
 	"github.com/Munawarhussain729/redgreen/internal/statedir"
 )
 
@@ -110,6 +111,10 @@ func loadReportFindings(dir string) (findings []finding.Finding, scanned bool, e
 		}
 	case !os.IsNotExist(err):
 		return nil, false, err
+	}
+	// triage files from before secret scrubbing may hold a literal value
+	for i := range doc.Findings {
+		scrub.Finding(&doc.Findings[i])
 	}
 	// only proofs confirm; older versions also wrote it for AI verdicts
 	for i := range doc.Findings {

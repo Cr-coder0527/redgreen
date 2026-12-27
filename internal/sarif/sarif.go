@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
+	"github.com/Munawarhussain729/redgreen/internal/scrub"
 )
 
 const version = "2.1.0"
@@ -147,6 +148,7 @@ func toFinding(toolName string, res result, meta map[string]rule) finding.Findin
 			}
 		}
 	}
+	scrub.Finding(&f)
 	return f
 }
 
@@ -287,7 +289,7 @@ func Write(findings []finding.Finding) ([]byte, error) {
 		if f.RuleID != "" && !ruleIdx[f.Tool][f.RuleID] {
 			drv.Rules = append(drv.Rules, rule{
 				ID:               f.RuleID,
-				ShortDescription: &text{Text: f.Title},
+				ShortDescription: &text{Text: scrub.Text(f.Title)},
 			})
 			ruleIdx[f.Tool][f.RuleID] = true
 		}
@@ -301,6 +303,7 @@ func Write(findings []finding.Finding) ([]byte, error) {
 }
 
 func fromFinding(f finding.Finding) result {
+	scrub.Finding(&f) // f is a copy; the caller keeps its own values
 	props := map[string]any{"severity": string(f.Severity)}
 	for k, v := range f.Properties {
 		if _, ok := consumedProps[k]; ok {
