@@ -91,7 +91,9 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	if err != nil {
 		return nil, fmt.Errorf("image unavailable: %w", err)
 	}
-	version := t.version()
+	// +r2 invalidates entries written before killed scans stopped being
+	// recorded as clean.
+	version := t.version() + "+r2"
 	if t.rules {
 		version += "+rules." + rulesVersion()
 	}
