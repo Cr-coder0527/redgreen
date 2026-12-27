@@ -12,28 +12,17 @@ import (
 	"github.com/Munawarhussain729/redgreen/internal/statedir"
 )
 
-// skipInfo is one scanner that produced no findings, with the reason.
-type skipInfo struct {
-	Tool   string `json:"tool"`
-	Reason string `json:"reason"`
-}
-
 // scanSummary is the result of one scan; it doubles as the MCP tool's
-// structured output.
+// structured output. A scan with a skipped tool is an error, so a summary
+// always describes a complete run.
 type scanSummary struct {
-	Findings int        `json:"findings"`
-	ToolsRan int        `json:"toolsRan"`
-	Skipped  []skipInfo `json:"skipped,omitempty"`
-	Path     string     `json:"path"`
+	Findings int    `json:"findings"`
+	ToolsRan int    `json:"toolsRan"`
+	Path     string `json:"path"`
 }
 
 func (s *scanSummary) text() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d findings (%d tools ran) -> %s", s.Findings, s.ToolsRan, s.Path)
-	for _, sk := range s.Skipped {
-		fmt.Fprintf(&b, "\nskipped %s: %s", sk.Tool, sk.Reason)
-	}
-	return b.String()
+	return fmt.Sprintf("%d findings (%d tools ran) -> %s", s.Findings, s.ToolsRan, s.Path)
 }
 
 func runScan(ctx context.Context, args []string) int {
@@ -50,7 +39,9 @@ func runScan(ctx context.Context, args []string) int {
 	return 0
 }
 
-// scanDir runs the scanners and writes dir/.redgreen/findings.sarif.
+// scanDir runs the scanners and writes dir/.redgreen/findings.sarif. If any
+// tool that should have run was skipped, it returns an error and leaves the
+// previous report untouched; both the CLI and the MCP tool go through here.
 func scanDir(ctx context.Context, dir string) (*scanSummary, error) {
 	if err := statedir.Check(dir); err != nil {
 		return nil, err
@@ -61,6 +52,9 @@ func scanDir(ctx context.Context, dir string) (*scanSummary, error) {
 	).Run(ctx, dir)
 	if err != nil {
 		return nil, err
+	}
+	if len(res.Skipped) > 0 {
+		return nil, incompleteError(res.Skipped)
 	}
 
 	out := filepath.Join(dir, ".redgreen", "findings.sarif")
@@ -75,13 +69,18 @@ func scanDir(ctx context.Context, dir string) (*scanSummary, error) {
 		return nil, err
 	}
 
-	s := &scanSummary{
+	return &scanSummary{
 		Findings: len(res.Findings),
 		ToolsRan: len(res.Ran),
 		Path:     out,
+	}, nil
+}
+
+// incompleteError names every tool that did not run and why.
+func incompleteError(skips []stage1.Skip) error {
+	parts := make([]string, 0, len(skips))
+	for _, sk := range skips {
+		parts = append(parts, fmt.Sprintf("%s did not run: %s", sk.Tool, sk.Reason))
 	}
-	for _, sk := range res.Skipped {
-		s.Skipped = append(s.Skipped, skipInfo{Tool: sk.Tool, Reason: sk.Reason})
-	}
-	return s, nil
+	return fmt.Errorf("scan incomplete, previous report kept: %s", strings.Join(parts, "; "))
 }

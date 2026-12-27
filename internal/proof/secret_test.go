@@ -237,3 +237,38 @@ func TestLooksPlaceholder(t *testing.T) {
 		}
 	}
 }
+
+// A git commit hash is 40 hex characters, so it matches the aws-secret-key
+// shape. It is not a credential and must never confirm a finding.
+func TestSecretGitHashIsNotAWSSecret(t *testing.T) {
+	dir := t.TempDir()
+	hash := "3f9c2e1" + "a7b8d04c5e6f1a2b3c4d5e6f7a8b9c0d1e2f3a4b"
+	writeSource(t, dir, "scripts/release.sh", `#!/bin/sh`, `COMMIT="`+hash+`"`)
+	f := leakFinding("gitleaks", "aws-secret-key", "scripts/release.sh", 2)
+	res, err := secretOracle{}.Prove(context.Background(), dir, f)
+	if err != nil {
+		t.Fatalf("Prove: %v", err)
+	}
+	if res.Verdict == VerdictConfirmed {
+		t.Fatalf("git hash confirmed as aws secret: %s", res.Evidence)
+	}
+	if res.Reproducer != nil {
+		t.Fatal("git hash produced a reproducer")
+	}
+}
+
+// The hex filter must not stop a real 40-character secret key from being
+// confirmed; only values made entirely of hex digits are set aside.
+func TestSecretAWSKeyStillConfirmed(t *testing.T) {
+	dir := t.TempDir()
+	key := "wJalr" + "XUtnFEMI/K7MDENG/bPxRfiCYzQ5L8vN2sT4gH6j"
+	writeSource(t, dir, "config.go", `package app`, `var secret = "`+key+`"`)
+	f := leakFinding("gitleaks", "aws-secret-key", "config.go", 2)
+	res, err := secretOracle{}.Prove(context.Background(), dir, f)
+	if err != nil {
+		t.Fatalf("Prove: %v", err)
+	}
+	if res.Verdict != VerdictConfirmed {
+		t.Fatalf("verdict = %s, want confirmed (evidence: %s)", res.Verdict, res.Evidence)
+	}
+}

@@ -23,7 +23,7 @@ func TestDepVersionPerFileType(t *testing.T) {
 			return "golang.org/x/text-extra v9.0.0 h1:a=\ngolang.org/x/text v" + v + " h1:b=\n"
 		}},
 		{"package.json", "lodash", "lodash-es", func(v string) string {
-			return "{\n  \"dependencies\": {\n    \"lodash-es\": \"^9.0.0\",\n    \"lodash\": \"^" + v + "\"\n  }\n}\n"
+			return "{\n  \"dependencies\": {\n    \"lodash-es\": \"^9.0.0\",\n    \"lodash\": \"" + v + "\"\n  }\n}\n"
 		}},
 		{"Pipfile.lock", "flask", "flask-cors", func(v string) string {
 			return "{\n  \"default\": {\n    \"flask-cors\": {\n      \"version\": \"==9.0.0\"\n    },\n    \"flask\": {\n      \"hashes\": [],\n      \"version\": \"==" + v + "\"\n    }\n  }\n}\n"

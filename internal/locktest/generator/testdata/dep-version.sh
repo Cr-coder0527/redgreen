@@ -20,14 +20,24 @@ function ver(s, t) {
   if (match(t, /[0-9]+(\.[0-9]+)*[0-9A-Za-z.\-+]*/)) return substr(t, RSTART, RLENGTH)
   return ""
 }
-function cmp(a, b,   ai, bi, n, i, x, y) {
+function comp(x, y,   xn, yn, xt, yt) {
+  xn = x + 0; yn = y + 0;
+  if (xn < yn) return -1;
+  if (xn > yn) return 1;
+  xt = x; sub(/^[0-9]*/, "", xt);
+  yt = y; sub(/^[0-9]*/, "", yt);
+  if (xt == yt) return 0;
+  if (xt == "" && substr(yt, 1, 1) == "-") return 1;
+  if (yt == "" && substr(xt, 1, 1) == "-") return -1;
+  return (xt < yt) ? -1 : 1;
+}
+function cmp(a, b,   ai, bi, n, i, r) {
   n = split(a, ai, "."); split(b, bi, ".");
   if (length(ai) > n) n = length(ai);
   if (length(bi) > n) n = length(bi);
   for (i = 1; i <= n; i++) {
-    x = ai[i] + 0; y = bi[i] + 0;
-    if (x < y) return -1;
-    if (x > y) return 1;
+    r = comp(ai[i], bi[i]);
+    if (r != 0) return r;
   }
   return 0;
 }
@@ -81,16 +91,23 @@ base == "Pipfile.lock" {
   next
 }
 base == "package.json" {
-  if (match($0, /"[^"]+"[ \t]*:[ \t]*"[^"]+"/)) {
-    name = $0
-    sub(/^[ \t]*"/, "", name)
+  # a manifest may hold many pairs on one line, so look at each of them
+  rest = $0
+  while (match(rest, /"[^"]+"[ \t]*:[ \t]*"[^"]*"/)) {
+    pair = substr(rest, RSTART, RLENGTH)
+    rest = substr(rest, RSTART + RLENGTH)
+    name = pair
+    sub(/^"/, "", name)
     sub(/".*$/, "", name)
-    if (name != pkg) next
-    val = $0
-    sub(/^[^:]*:[ \t]*"/, "", val)
-    sub(/".*$/, "", val)
-    v = ver(val)
-    if (v != "") { print v; exit }
+    if (name != pkg) continue
+    val = pair
+    sub(/^"[^"]+"[ \t]*:[ \t]*"/, "", val)
+    sub(/"$/, "", val)
+    # only an exact version pins the package; a range such as "^4.17.0" does not
+    if (val ~ /^[ \t]*=?v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]*)?[ \t]*$/) {
+      v = ver(val)
+      if (v != "") { print v; exit }
+    }
   }
   next
 }
@@ -101,14 +118,24 @@ if [ -z "$ver" ]; then
   exit 0
 fi
 awk -v v="$ver" -v lo="$lo" -v hi="$hi" -v fixed="$fixed" '
-function cmp(a, b,   ai, bi, n, i, x, y) {
+function comp(x, y,   xn, yn, xt, yt) {
+  xn = x + 0; yn = y + 0;
+  if (xn < yn) return -1;
+  if (xn > yn) return 1;
+  xt = x; sub(/^[0-9]*/, "", xt);
+  yt = y; sub(/^[0-9]*/, "", yt);
+  if (xt == yt) return 0;
+  if (xt == "" && substr(yt, 1, 1) == "-") return 1;
+  if (yt == "" && substr(xt, 1, 1) == "-") return -1;
+  return (xt < yt) ? -1 : 1;
+}
+function cmp(a, b,   ai, bi, n, i, r) {
   n = split(a, ai, "."); split(b, bi, ".");
   if (length(ai) > n) n = length(ai);
   if (length(bi) > n) n = length(bi);
   for (i = 1; i <= n; i++) {
-    x = ai[i] + 0; y = bi[i] + 0;
-    if (x < y) return -1;
-    if (x > y) return 1;
+    r = comp(ai[i], bi[i]);
+    if (r != 0) return r;
   }
   return 0;
 }

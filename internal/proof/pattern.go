@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
+	"github.com/Munawarhussain729/redgreen/internal/scrub"
 )
 
 // patternOracle re-checks opengrep and checkov findings. When the SARIF
@@ -268,6 +269,22 @@ var anchorTokens = regexp.MustCompile(`[\p{L}\p{N}_]+|[^\p{L}\p{N}_\s]`)
 // generated shell test can use it too.
 func spacedPattern(anchor string) *regexp.Regexp {
 	var b strings.Builder
+	// A scrubbed value stands for any value, so it matches any run of
+	// characters that are not space or a quote. Removing the value from
+	// the file turns the anchor green.
+	for i, part := range strings.Split(anchor, scrub.Placeholder) {
+		if i > 0 {
+			b.WriteString(scrubbedValueRe)
+		}
+		writeSpaced(&b, part)
+	}
+	return regexp.MustCompile(b.String())
+}
+
+// scrubbedValueRe matches the value that scrub put in place of a secret.
+const scrubbedValueRe = `[^[:space:]"']+`
+
+func writeSpaced(b *strings.Builder, anchor string) {
 	prevWord := false
 	for i, tok := range anchorTokens.FindAllString(anchor, -1) {
 		r, _ := utf8.DecodeRuneInString(tok)
@@ -282,7 +299,6 @@ func spacedPattern(anchor string) *regexp.Regexp {
 		b.WriteString(ereLiteral(tok))
 		prevWord = word
 	}
-	return regexp.MustCompile(b.String())
 }
 
 // spansLines reports whether any anchor still matches once line breaks

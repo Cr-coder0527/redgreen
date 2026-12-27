@@ -82,10 +82,11 @@ func installedStage(t *testing.T, dir string) {
 func confirmedProbe(t *testing.T) []byte {
 	t.Helper()
 	b, err := json.Marshal(probeResult{
-		Ready:  true,
-		Before: Response{Status: 200, Body: `{"id":1}`},
-		Write:  Response{Status: 204},
-		After:  Response{Status: 404, Body: `{"error":"gone"}`},
+		Ready:   true,
+		Before:  Response{Status: 200, Body: `{"id":1}`},
+		Control: Response{Status: 200, Body: `{"id":1}`},
+		Write:   Response{Status: 204},
+		After:   Response{Status: 404, Body: `{"error":"gone"}`},
 	})
 	if err != nil {
 		t.Fatal(err)

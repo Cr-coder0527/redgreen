@@ -9,6 +9,7 @@ import (
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
 	"github.com/Munawarhussain729/redgreen/internal/proof"
+	"github.com/Munawarhussain729/redgreen/internal/scrub"
 )
 
 const proofsFile = ".redgreen/proofs.json"
@@ -55,6 +56,8 @@ func Parse(b []byte) ([]Record, error) {
 func normalize(recs []Record) []Record {
 	out := make([]Record, 0, len(recs))
 	for _, rec := range recs {
+		// proofs written before secret scrubbing may hold a literal value
+		scrub.Finding(&rec.Finding)
 		if rec.Result.FindingID == "" {
 			rec.Result.FindingID = rec.Finding.ID
 		}

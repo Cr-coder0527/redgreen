@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -79,6 +80,7 @@ func (r *Runner) Run(ctx context.Context, dir string) (*Result, error) {
 	for i := range res.Findings {
 		res.Findings[i].Location.Path = normalizePath(res.Findings[i].Location.Path)
 	}
+	res.Findings = dropStateFindings(res.Findings)
 	res.Findings = Dedup(res.Findings)
 	return res, nil
 }
@@ -89,7 +91,9 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	if err != nil {
 		return nil, fmt.Errorf("image unavailable: %w", err)
 	}
-	version := t.version()
+	// +r2 invalidates entries written before killed scans stopped being
+	// recorded as clean.
+	version := t.version() + "+r2"
 	if t.rules {
 		version += "+rules." + rulesVersion()
 	}
@@ -146,18 +150,23 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	})
 
 	fs, parsed, err := collectSARIF(outDir)
-	// A report that parsed cleanly with no results is a successful scan.
-	if len(fs) == 0 && parsed == 0 {
+	if len(fs) == 0 {
 		if runErr != nil && t.empty != "" && strings.Contains(runErr.Error(), t.empty) {
 			return nil, nil
 		}
+		// A scanner that exited with an error and left no findings may have
+		// been killed mid-write; it is a failure, never a clean scan.
 		if runErr != nil {
 			return nil, runErr
 		}
-		if err != nil {
-			return nil, err
+		if parsed == 0 {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("no SARIF output")
 		}
-		return nil, errors.New("no SARIF output")
+		// a report that parsed cleanly with no results and a zero exit is
+		// a successful scan
 	}
 	// A non-zero exit alongside a readable report is how scanners say
 	// "found issues" — keep the report.
@@ -234,6 +243,24 @@ func collectSARIF(dir string) ([]finding.Finding, int, error) {
 		return nil, 0, firstErr
 	}
 	return out, parsed, nil
+}
+
+// stateDir is redgreen's own directory in the scanned project. Scanners read
+// the whole tree, so without this filter a rescan would report the project's
+// reports, caches and generated tests as findings. It also runs on cached
+// results, so entries stored before this check are cleaned too.
+const stateDir = ".redgreen"
+
+func dropStateFindings(found []finding.Finding) []finding.Finding {
+	out := found[:0]
+	for _, f := range found {
+		p := path.Clean(normalizePath(f.Location.Path))
+		if p == stateDir || strings.HasPrefix(p, stateDir+"/") {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 func gitHead(dir string) string {
