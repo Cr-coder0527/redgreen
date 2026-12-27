@@ -276,13 +276,16 @@ func countByStatus(findings []finding.Finding) statusCounts {
 		case finding.StatusDismissed:
 			c.dismissed++
 			c.triaged++
-		case finding.StatusTriaged, finding.StatusConfirmed:
+		default:
+			// a proof alone is not a triage verdict
+			if f.Status != finding.StatusTriaged && f.Triage == nil {
+				c.untriaged++
+				continue
+			}
 			c.triaged++
 			if f.Triage != nil && f.Triage.Exploitable {
 				c.exploitable++
 			}
-		default:
-			c.untriaged++
 		}
 	}
 	return c

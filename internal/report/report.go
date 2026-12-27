@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
+	"github.com/Munawarhussain729/redgreen/internal/fingerprint"
 	"github.com/Munawarhussain729/redgreen/internal/scrub"
 )
 
@@ -264,6 +265,9 @@ func buildRun(findings []finding.Finding) sarifRun {
 				"severity":  string(f.Severity),
 			},
 		}
+		if f.ID != "" {
+			result.PartialFingerprints = map[string]string{"redgreen/" + fingerprint.Version: f.ID}
+		}
 		if f.Proof != nil {
 			result.Properties["proofVerdict"] = f.Proof.Verdict
 			result.Properties["proofOracle"] = f.Proof.Oracle
@@ -346,11 +350,12 @@ type sarifRule struct {
 }
 
 type sarifResult struct {
-	RuleID     string          `json:"ruleId"`
-	Level      string          `json:"level,omitempty"`
-	Message    sarifMessage    `json:"message"`
-	Locations  []sarifLocation `json:"locations,omitempty"`
-	Properties map[string]any  `json:"properties,omitempty"`
+	PartialFingerprints map[string]string `json:"partialFingerprints,omitempty"`
+	RuleID              string            `json:"ruleId"`
+	Level               string            `json:"level,omitempty"`
+	Message             sarifMessage      `json:"message"`
+	Locations           []sarifLocation   `json:"locations,omitempty"`
+	Properties          map[string]any    `json:"properties,omitempty"`
 }
 
 type sarifMessage struct {

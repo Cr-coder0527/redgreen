@@ -63,6 +63,9 @@
               "reachable": true,
               "severity": "high"
             }
+          },
+          "partialFingerprints": {
+            "redgreen/v1": "f-1"
           }
         },
         {
@@ -95,6 +98,9 @@
               "reachable": false,
               "severity": "low"
             }
+          },
+          "partialFingerprints": {
+            "redgreen/v1": "f-2"
           }
         },
         {
@@ -122,6 +128,9 @@
             "severity": "critical",
             "status": "raw",
             "tool": "semgrep"
+          },
+          "partialFingerprints": {
+            "redgreen/v1": "f-3"
           }
         }
       ]
