@@ -183,7 +183,7 @@ func Run(ctx context.Context, dir string, d Docker, targets []Target) ([]Outcome
 // replay starts the app on a fresh internal network, runs the probe, and
 // removes the containers and network it created. Cleanup uses its own
 // context so a timed-out run still cleans up.
-func replay(ctx context.Context, base, stage string, start []string, r Route, d Docker) (Observation, error) {
+func replay(ctx context.Context, base, stage string, start []string, r Route, d Docker) (obs Observation, cleanupErr error) {
 	id, err := randomHex(6)
 	if err != nil {
 		return Observation{Error: err.Error()}, nil
@@ -193,7 +193,6 @@ func replay(ctx context.Context, base, stage string, start []string, r Route, d 
 	probeName := netName + "-probe"
 	probeDir := filepath.Join(base, "runs", id)
 
-	var cleanupErr error
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.Background(), cleanupWait)
 		defer cancel()
@@ -219,30 +218,30 @@ func replay(ctx context.Context, base, stage string, start []string, r Route, d 
 	defer cancel()
 
 	if _, err := d.Output(rctx, networkCreateArgs(netName)); err != nil {
-		return Observation{Error: "create network: " + err.Error()}, cleanupErr
+		return Observation{Error: "create network: " + err.Error()}, nil
 	}
 	if _, err := d.Output(rctx, appRunArgs(runSpec{
 		Name: appName, Network: netName, Stage: stage, UID: userID(), Image: nodeImage,
 		Command: start, Env: []string{fmt.Sprintf("PORT=%d", appPort), "HOME=/tmp"},
 	})); err != nil {
-		return Observation{Error: "start app: " + err.Error()}, cleanupErr
+		return Observation{Error: "start app: " + err.Error()}, nil
 	}
 
 	if err := os.MkdirAll(probeDir, 0o700); err != nil {
-		return Observation{Error: err.Error()}, cleanupErr
+		return Observation{Error: err.Error()}, nil
 	}
 	spec, err := json.Marshal(probeSpec{
 		Port: appPort, ReadyPath: "/", ReadyTimeoutMs: readyWaitMs,
 		Method: r.Method, Path: r.Path, ReadPath: r.Path,
 	})
 	if err != nil {
-		return Observation{Error: err.Error()}, cleanupErr
+		return Observation{Error: err.Error()}, nil
 	}
 	if err := os.WriteFile(filepath.Join(probeDir, "spec.json"), spec, 0o644); err != nil {
-		return Observation{Error: err.Error()}, cleanupErr
+		return Observation{Error: err.Error()}, nil
 	}
 	if err := os.WriteFile(filepath.Join(probeDir, "probe.js"), []byte(probeJS), 0o644); err != nil {
-		return Observation{Error: err.Error()}, cleanupErr
+		return Observation{Error: err.Error()}, nil
 	}
 
 	out, err := d.Output(rctx, probeRunArgs(runSpec{
@@ -250,13 +249,13 @@ func replay(ctx context.Context, base, stage string, start []string, r Route, d 
 		Command: []string{"node", "/probe/probe.js"},
 	}))
 	if err != nil {
-		return Observation{Error: "probe: " + err.Error()}, cleanupErr
+		return Observation{Error: "probe: " + err.Error()}, nil
 	}
 	res, err := parseProbe(out)
 	if err != nil {
-		return Observation{Error: err.Error()}, cleanupErr
+		return Observation{Error: err.Error()}, nil
 	}
-	return res.observation(), cleanupErr
+	return res.observation(), nil
 }
 
 // parseProbe reads the last non-empty line of the probe output.
