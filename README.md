@@ -7,7 +7,7 @@ scanners, confirms each finding with ordinary code (no AI in the verdict), and t
 confirmed finding into a small test that fails while the bug exists and passes once you
 fix it. Red to green.
 
-> Status: early (v0.5). Expect rough edges.
+> Status: early (v0.6). Expect rough edges.
 
 ## How it works
 
@@ -247,6 +247,10 @@ will vary with project size and network speed.
   show that the request succeeds, or that middleware outside the file enforces the check, so
   these are never confirmed and get no lock test. Review each one.
   `redgreen sandbox` can replay them in Docker; see above.
+- Published documentation keys (ending in `EXAMPLE` or `EXAMPLEKEY`) are not reported.
+- Finding ids come from the flagged code, so they survive line moves. Editing that line, renaming
+  the file, or adding an identical line above it gives a new id. Ids from 0.5.x do not carry over:
+  run `scan`, `prove` and `lock` again after upgrading.
 - Generated tests are POSIX shell and read files; they do not exercise a running app.
 - Generated secret and pattern tests count matching lines in the whole file, not a fixed line
   number, so adding or moving lines does not turn them green. When several identical lines
@@ -299,7 +303,8 @@ cp -r skills/redgreen ~/.claude/skills/
 
 ## Roadmap
 
-More oracles and test generators.
+More lockfile types (pnpm, yarn, poetry, cargo), offline rules, parallel scanners, reachability
+for dependency findings, and more oracles and test generators.
 
 ## Contribute and give feedback
 
