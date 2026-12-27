@@ -18,6 +18,8 @@ redgreen prove <dir>           # re-check each finding with a non-AI oracle -> .
 redgreen lock <dir>            # write a red test per confirmed finding into .redgreen/tests/
 redgreen lock --verify <dir>   # re-run the saved tests: green means fixed, red means still there
 redgreen report <dir>          # write .redgreen/report.md and .redgreen/report.sarif
+redgreen baseline <dir>        # scan and write .redgreen-baseline.json: accept today's findings
+redgreen check [--no-verify] <dir>  # scan, prove, re-run saved tests; exit 1 on new or red
 ```
 
 1. **Find.** gitleaks, trivy, osv-scanner, checkov and opengrep run as containers with the
@@ -74,6 +76,40 @@ that it is still running. Results go to stdout.
 Everything is written under `.redgreen/` in the scanned directory. Add it to `.gitignore`,
 or commit `.redgreen/tests/` if you want the regression tests in your repo. redgreen refuses
 to run if `.redgreen` or anything inside it is a symlink.
+
+## Baseline and check
+
+`redgreen baseline <dir>` scans the project and writes `.redgreen-baseline.json` at its root.
+Commit that file. It lists each finding by id, rule and path, never by snippet or value.
+Running it again keeps the `suppress` list. A suppression needs a reason:
+
+```json
+{
+  "version": 1,
+  "findings": [{ "id": "9b05ff442f358703d04b433036a2c43d", "rule": "aws-access-token", "path": "config.env" }],
+  "suppress": [{ "id": "d58f49dfbdb34bb439c77e28684893f3", "reason": "test fixture, not a real key" }]
+}
+```
+
+`redgreen check <dir>` scans, runs the proof oracles and re-runs any saved tests, then
+judges each finding. It writes `.redgreen/report.md` and `.redgreen/report.sarif` and exits:
+
+- `0` pass: every finding is in the baseline, suppressed or refuted, and no saved test is red
+  outside the baseline.
+- `1` fail: a new finding (not baselined, suppressed or refuted), or a saved test still red
+  for a finding that is not accepted. Each failure prints its file, line, rule, verdict and
+  evidence.
+- `2` could not complete: a scanner did not run, the baseline is invalid, or a step failed.
+  A baseline never turns an incomplete scan into a pass.
+
+With no baseline file, every finding that is not refuted counts as new. `--no-verify` skips
+running the saved tests and judges findings only. The baseline file is read as untrusted
+input: it must be at most 1 MiB, must not be a symlink, and must match the schema exactly.
+
+Saved tests live in `.redgreen/tests/`, and `status.json` there says which finding each one
+covers. If the tests are committed without `status.json`, `check` exits `2` rather than
+guess. On a fresh checkout with no `.redgreen/`, `check` finds no saved tests and judges
+findings only.
 
 ## CI
 
@@ -144,7 +180,10 @@ directory); relative `dir` values resolve against the root and anything outside 
 is refused. `redgreen_triage` is off by default because it sends redacted findings
 to an AI CLI — start with `--allow-triage` to expose it. `redgreen_verify` is off
 by default because it executes shell scripts in the project's `.redgreen/tests/`
-directory — start with `--allow-verify` only for repos you trust.
+directory — start with `--allow-verify` only for repos you trust. With `--allow-verify`
+it also serves `redgreen_check`, which returns `pass` and the `failures` still open (new
+findings and red tests, with file, line and evidence); the agent is done when `pass` is true.
+`redgreen_verify` lists its still-red tests the same way.
 
 ## What leaves your machine
 

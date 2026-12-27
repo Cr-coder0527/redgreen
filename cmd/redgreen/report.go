@@ -58,12 +58,19 @@ func runReport(_ context.Context, args []string) int {
 // reportDir merges triage and proof state into
 // dir/.redgreen/report.md and dir/.redgreen/report.sarif.
 func reportDir(dir string) (*reportSummary, error) {
+	_, s, err := writeReport(dir)
+	return s, err
+}
+
+// writeReport is reportDir that also returns the merged findings, so the
+// check can judge them without reading the report back.
+func writeReport(dir string) ([]finding.Finding, *reportSummary, error) {
 	if err := statedir.Check(dir); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	findings, scanned, err := loadReportFindings(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	records, err := store.Load(dir)
@@ -73,27 +80,27 @@ func reportDir(dir string) (*reportSummary, error) {
 		}
 		findings = mergeProofs(findings, records)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
 
 	mdPath := filepath.Join(dir, reportMDFile)
 	sarifPath := filepath.Join(dir, reportSARIFFile)
 	if err := os.MkdirAll(filepath.Dir(mdPath), 0o755); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := os.WriteFile(mdPath, []byte(report.Markdown(findings)), 0o644); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sarifData, err := report.SARIF(findings)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := os.WriteFile(sarifPath, sarifData, 0o644); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	s := report.Summarize(findings)
-	return &reportSummary{
+	return findings, &reportSummary{
 		Total:        s.Total,
 		Confirmed:    s.Confirmed,
 		Dismissed:    s.Dismissed,

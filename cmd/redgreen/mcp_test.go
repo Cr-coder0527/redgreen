@@ -96,8 +96,15 @@ func TestToolsListHidesTriageByDefault(t *testing.T) {
 func TestToolsListTriageOptIn(t *testing.T) {
 	s := newToolServer(t, t.TempDir(), true, true)
 	names := toolList(t, s)
-	if len(names) != 6 {
+	if len(names) != 7 {
 		t.Fatalf("tools: %v", names)
+	}
+	found := false
+	for _, n := range names {
+		found = found || n == "redgreen_check"
+	}
+	if !found {
+		t.Fatalf("redgreen_check missing with --allow-verify: %v", names)
 	}
 }
 

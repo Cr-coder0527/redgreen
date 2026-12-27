@@ -12,12 +12,14 @@ import (
 )
 
 // lockSummary is the result of a lock or verify run; it doubles as the
-// MCP tools' structured output.
+// MCP tools' structured output. Red lists the verified tests still failing,
+// with the file and evidence of each finding, so an agent knows what is left.
 type lockSummary struct {
 	Verify   bool                `json:"verify"`
 	Saved    []locktest.Saved    `json:"saved"`
 	Rejected []locktest.Rejected `json:"rejected,omitempty"`
 	Failed   []locktest.Failure  `json:"failed,omitempty"`
+	Red      []Issue             `json:"red,omitempty"`
 }
 
 func (s *lockSummary) text() string {
@@ -118,5 +120,10 @@ func lockDir(ctx context.Context, dir string, verify bool) (*lockSummary, error)
 	if err != nil {
 		return nil, err
 	}
-	return &lockSummary{Verify: verify, Saved: rep.Saved, Rejected: rep.Rejected, Failed: rep.Failed}, nil
+	s := &lockSummary{Verify: verify, Saved: rep.Saved, Rejected: rep.Rejected, Failed: rep.Failed}
+	if verify {
+		findings, _ := loadFindings(dir)
+		s.Red = redIssues(findings, rep.Saved)
+	}
+	return s, nil
 }
