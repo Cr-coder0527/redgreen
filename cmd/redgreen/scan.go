@@ -19,6 +19,8 @@ type scanSummary struct {
 	Findings int    `json:"findings"`
 	ToolsRan int    `json:"toolsRan"`
 	Path     string `json:"path"`
+	// Unchecked lists manifests whose dependencies no scanner could read.
+	Unchecked []string `json:"unchecked,omitempty"`
 }
 
 func (s *scanSummary) text() string {
@@ -69,10 +71,16 @@ func scanDir(ctx context.Context, dir string) (*scanSummary, error) {
 		return nil, err
 	}
 
+	unchecked := unlockedManifests(dir)
+	for _, m := range unchecked {
+		fmt.Fprintf(os.Stderr, "warning: %s has no lockfile, so its dependencies were not checked\n", m)
+	}
+
 	return &scanSummary{
-		Findings: len(res.Findings),
-		ToolsRan: len(res.Ran),
-		Path:     out,
+		Findings:  len(res.Findings),
+		ToolsRan:  len(res.Ran),
+		Path:      out,
+		Unchecked: unchecked,
 	}, nil
 }
 
