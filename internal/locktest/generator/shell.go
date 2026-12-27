@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/Munawarhussain729/redgreen/internal/proof"
 )
@@ -148,6 +149,72 @@ func allowedMatches(dir, path, pattern string, rank int) int {
 	return max(n-rank, 0)
 }
 
+// spaceRun matches the white space that flatten collapses.
+var spaceRun = regexp.MustCompile(`[[:space:]]+`)
+
+// flatten joins a file the way flatAwk does: a trailing backslash is
+// dropped, every line ends in a space, and each run of white space becomes
+// one space. A construct split over lines then reads as it did on one line.
+func flatten(data string) string {
+	if data == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, line := range strings.Split(strings.TrimSuffix(data, "\n"), "\n") {
+		l := strings.TrimRightFunc(line, unicode.IsSpace)
+		b.WriteString(strings.TrimSuffix(l, `\`))
+		b.WriteByte(' ')
+	}
+	return spaceRun.ReplaceAllString(b.String(), " ")
+}
+
+// flatCount counts the matches of pattern in flatten(data), taking them
+// left to right the way flatAwk does, so the baseline and the script agree.
+func flatCount(data, pattern string) int {
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return 0
+	}
+	buf := flatten(data)
+	n := 0
+	for len(buf) > 0 {
+		loc := re.FindStringIndex(buf)
+		if loc == nil || loc[0] >= len(buf) {
+			break
+		}
+		if loc[1] == loc[0] {
+			buf = buf[loc[0]+1:]
+			continue
+		}
+		n++
+		buf = buf[loc[1]:]
+	}
+	return n
+}
+
+// allowedFlat is allowedMatches for the flattened file: the matches there
+// now, less this finding's rank among the flagged ones.
+func allowedFlat(dir, path, pattern string, rank int) int {
+	data, err := os.ReadFile(filepath.Join(dir, path))
+	if err != nil {
+		return 0
+	}
+	return max(flatCount(string(data), pattern)-rank, 0)
+}
+
+// flatAwk prints how many matches of $PATTERN the flattened file holds. It
+// reads the whole file, so POSIX awk is enough on macOS and Linux, and the
+// pattern comes from the environment so no escape processing touches it.
+const flatAwk = `{ l = $0; sub(/\\[[:space:]]*$/, "", l); buf = buf l " " }
+END {
+  gsub(/[[:space:]]+/, " ", buf); n = 0
+  while (length(buf) > 0 && match(buf, ENVIRON["PATTERN"])) {
+    if (RLENGTH > 0) { n++; buf = substr(buf, RSTART + RLENGTH) }
+    else { buf = substr(buf, RSTART + 1) }
+  }
+  print n
+}`
+
 // skippedDirs are left out when looking for a renamed file's content.
 const skippedDirs = "--exclude-dir=.git --exclude-dir=.redgreen --exclude-dir=node_modules"
 
@@ -177,10 +244,12 @@ func matchesElsewhere(dir, path, pattern string) int {
 }
 
 // presentScript exits non-zero while more than allowed lines of path match
-// pattern. It counts over the whole file, so lines added or moved around
-// the flagged one do not turn it green. When the file is gone it may have
-// been renamed, so matches beyond the elsewhere already there keep it red.
-func presentScript(id, kind, path, pattern string, allowed, elsewhere int, cmd []string, found string) string {
+// pattern, or while more than flat matches remain once the file is
+// flattened, so a construct split over lines stays red. It counts over the
+// whole file, so lines added or moved around the flagged one do not turn it
+// green. When the file is gone it may have been renamed, so matches beyond
+// the elsewhere already there keep it red.
+func presentScript(id, kind, path, pattern string, allowed, flat, elsewhere int, cmd []string, found string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString(header(id, kind, cmd))
@@ -204,6 +273,11 @@ fi
 `)
 	fmt.Fprintf(&b, "if [ \"$count\" -gt %d ]; then\n", allowed)
 	fmt.Fprintf(&b, "  echo %s >&2\n", shellQuote(found))
+	b.WriteString("  exit 1\n")
+	b.WriteString("fi\n")
+	fmt.Fprintf(&b, "flat=$(PATTERN=\"$pattern\" awk %s \"$file\")\n", shellQuote(flatAwk))
+	fmt.Fprintf(&b, "if [ \"$flat\" -gt %d ]; then\n", flat)
+	fmt.Fprintf(&b, "  echo %s >&2\n", shellQuote(found+" (across lines)"))
 	b.WriteString("  exit 1\n")
 	b.WriteString("fi\n")
 	b.WriteString("echo fixed\n")
