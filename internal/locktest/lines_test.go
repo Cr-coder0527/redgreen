@@ -66,6 +66,27 @@ func TestLinesAddedAboveStayRed(t *testing.T) {
 	}
 }
 
+// Reformatting a construct over several lines must not turn its test green:
+// the problem is still there, only the line breaks moved.
+func TestSplitConstructStaysRed(t *testing.T) {
+	for _, c := range []struct {
+		pattern, before, split string
+	}{
+		{`curl -u`, "curl -u admin\n", "curl \\\n  -u admin\n"},
+		{`chmod 777`, "chmod 777 run.sh\n", "chmod \\\n  777 run.sh\n"},
+	} {
+		dir, verify := lockLines(t, "pattern", c.pattern, c.before, 1)
+		writeFile(t, filepath.Join(dir, "app.conf"), c.split)
+		if got := verify(); got[0] != locktest.StateRed {
+			t.Errorf("%q split across lines: %v, want red", c.pattern, got)
+		}
+		writeFile(t, filepath.Join(dir, "app.conf"), "safe()\n")
+		if got := verify(); got[0] != locktest.StateGreen {
+			t.Errorf("%q after the fix: %v, want green", c.pattern, got)
+		}
+	}
+}
+
 // Three identical lines, two flagged: each fix turns one more test green.
 func TestRepeatedLines(t *testing.T) {
 	dir, verify := lockLines(t, "pattern", "add_header", "add_header\nadd_header\nadd_header\n", 2, 3)
