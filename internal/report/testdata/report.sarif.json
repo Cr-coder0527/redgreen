@@ -52,6 +52,7 @@
             }
           ],
           "properties": {
+            "bucket": "confirmed",
             "findingId": "f-1",
             "severity": "high",
             "status": "confirmed",
@@ -83,6 +84,7 @@
             }
           ],
           "properties": {
+            "bucket": "dismissed",
             "findingId": "f-2",
             "severity": "medium",
             "status": "dismissed",
@@ -115,6 +117,7 @@
             }
           ],
           "properties": {
+            "bucket": "unproven",
             "findingId": "f-3",
             "severity": "critical",
             "status": "raw",

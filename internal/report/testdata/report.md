@@ -4,9 +4,12 @@
 
 - Total findings: 3
 - Triaged: 2
-- Confirmed: 1
-- Dismissed: 1
 - Untriaged: 1
+- Confirmed: 1
+- Inconclusive: 0
+- Unproven: 1
+- Refuted: 0
+- Dismissed: 1
 
 ### By Severity
 
@@ -18,7 +21,7 @@
 | low | 0 |
 | info | 0 |
 
-## Findings
+## Confirmed
 
 ### AWS access key
 
@@ -34,6 +37,12 @@
 - Triage severity: high
 - Rationale: Key is loaded at startup.
 
+## Inconclusive
+
+No inconclusive findings.
+
+## Unproven
+
 ### SQL string concatenation
 
 - ID: `f-3`
@@ -44,7 +53,11 @@
 - Location: internal/db/query.go:44-48
 - Message: Query built from user input
 
-## Dismissed Findings
+## Refuted
+
+No refuted findings.
+
+## Dismissed
 
 ### Vulnerable dependency
 

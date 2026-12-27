@@ -28,13 +28,17 @@ type reportSummary struct {
 	Confirmed    int    `json:"confirmed"`
 	Dismissed    int    `json:"dismissed"`
 	Untriaged    int    `json:"untriaged"`
+	Triaged      int    `json:"triaged"`
+	Inconclusive int    `json:"inconclusive"`
+	Refuted      int    `json:"refuted"`
+	Unproven     int    `json:"unproven"`
 	MarkdownPath string `json:"markdownPath"`
 	SARIFPath    string `json:"sarifPath"`
 }
 
 func (s *reportSummary) text() string {
-	return fmt.Sprintf("%d findings (%d confirmed, %d dismissed, %d untriaged) -> %s, %s",
-		s.Total, s.Confirmed, s.Dismissed, s.Untriaged, s.MarkdownPath, s.SARIFPath)
+	return fmt.Sprintf("%d findings (%d confirmed, %d inconclusive, %d refuted, %d dismissed, %d unproven; %d triaged, %d untriaged) -> %s, %s",
+		s.Total, s.Confirmed, s.Inconclusive, s.Refuted, s.Dismissed, s.Unproven, s.Triaged, s.Untriaged, s.MarkdownPath, s.SARIFPath)
 }
 
 func runReport(_ context.Context, args []string) int {
@@ -94,6 +98,10 @@ func reportDir(dir string) (*reportSummary, error) {
 		Confirmed:    s.Confirmed,
 		Dismissed:    s.Dismissed,
 		Untriaged:    s.Untriaged,
+		Triaged:      s.Triaged,
+		Inconclusive: s.Inconclusive,
+		Refuted:      s.Refuted,
+		Unproven:     s.Unproven,
 		MarkdownPath: mdPath,
 		SARIFPath:    sarifPath,
 	}, nil
@@ -182,6 +190,7 @@ func mergeProofs(findings []finding.Finding, records []store.Record) []finding.F
 			if rec.Result.Verdict == proof.VerdictConfirmed {
 				f.Status = finding.StatusConfirmed
 			}
+			f.Proof = proofOf(rec.Result)
 			index[f.ID] = len(out)
 			out = append(out, f)
 			continue
@@ -189,6 +198,19 @@ func mergeProofs(findings []finding.Finding, records []store.Record) []finding.F
 		if rec.Result.Verdict == proof.VerdictConfirmed {
 			out[i].Status = finding.StatusConfirmed
 		}
+		// one verdict per finding: a confirmed proof is never replaced
+		if out[i].Proof == nil || out[i].Proof.Verdict != string(proof.VerdictConfirmed) {
+			out[i].Proof = proofOf(rec.Result)
+		}
 	}
 	return out
+}
+
+// proofOf keeps the verdict, oracle and redacted evidence of a proof result.
+func proofOf(res proof.Result) *finding.Proof {
+	return &finding.Proof{
+		Verdict:  string(res.Verdict),
+		Oracle:   res.Oracle,
+		Evidence: scrub.Snippet(res.Evidence),
+	}
 }
