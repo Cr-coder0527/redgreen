@@ -91,14 +91,18 @@ base == "Pipfile.lock" {
   next
 }
 base == "package.json" {
-  if (match($0, /"[^"]+"[ \t]*:[ \t]*"[^"]+"/)) {
-    name = $0
-    sub(/^[ \t]*"/, "", name)
+  # a manifest may hold many pairs on one line, so look at each of them
+  rest = $0
+  while (match(rest, /"[^"]+"[ \t]*:[ \t]*"[^"]*"/)) {
+    pair = substr(rest, RSTART, RLENGTH)
+    rest = substr(rest, RSTART + RLENGTH)
+    name = pair
+    sub(/^"/, "", name)
     sub(/".*$/, "", name)
-    if (name != pkg) next
-    val = $0
-    sub(/^[^:]*:[ \t]*"/, "", val)
-    sub(/".*$/, "", val)
+    if (name != pkg) continue
+    val = pair
+    sub(/^"[^"]+"[ \t]*:[ \t]*"/, "", val)
+    sub(/"$/, "", val)
     # only an exact version pins the package; a range such as "^4.17.0" does not
     if (val ~ /^[ \t]*=?v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]*)?[ \t]*$/) {
       v = ver(val)
