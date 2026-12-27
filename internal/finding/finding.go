@@ -36,6 +36,14 @@ type Triage struct {
 	Rationale   string   `json:"rationale"`
 }
 
+// Proof is the verdict of a non-AI oracle on a finding. Verdict is one of
+// confirmed, refuted or inconclusive. Only the proof stage fills it in.
+type Proof struct {
+	Verdict  string `json:"verdict"`
+	Oracle   string `json:"oracle,omitempty"`
+	Evidence string `json:"evidence,omitempty"` // short, redacted proof text
+}
+
 type Finding struct {
 	ID         string            `json:"id"`   // stable fingerprint, see Fingerprint in dedup
 	Tool       string            `json:"tool"` // gitleaks, trivy, ...
@@ -46,5 +54,6 @@ type Finding struct {
 	Location   Location          `json:"location"`
 	Status     Status            `json:"status"`
 	Triage     *Triage           `json:"triage,omitempty"`
+	Proof      *Proof            `json:"proof,omitempty"`
 	Properties map[string]string `json:"properties,omitempty"`
 }

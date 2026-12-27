@@ -8,15 +8,59 @@ import (
 	"strings"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
+	"github.com/Munawarhussain729/redgreen/internal/fingerprint"
+	"github.com/Munawarhussain729/redgreen/internal/scrub"
 )
 
+// Buckets group findings by what the pipeline established about them. A
+// finding lands in exactly one bucket: confirmed and refuted come from the
+// proof verdict, dismissed from triage, and the rest are inconclusive or
+// unproven.
+const (
+	bucketConfirmed    = "confirmed"
+	bucketInconclusive = "inconclusive"
+	bucketUnproven     = "unproven"
+	bucketRefuted      = "refuted"
+	bucketDismissed    = "dismissed"
+)
+
+// bucketOrder is the order of the markdown sections.
+var bucketOrder = []string{bucketConfirmed, bucketInconclusive, bucketUnproven, bucketRefuted, bucketDismissed}
+
 type Summary struct {
-	Total      int
-	BySeverity map[finding.Severity]int
-	Triaged    int
-	Dismissed  int
-	Confirmed  int
-	Untriaged  int
+	Total        int
+	BySeverity   map[finding.Severity]int
+	Triaged      int // findings with a triage verdict
+	Untriaged    int // findings without one; a proof does not count as triage
+	Confirmed    int
+	Inconclusive int
+	Unproven     int
+	Refuted      int
+	Dismissed    int
+}
+
+func bucket(f finding.Finding) string {
+	verdict := ""
+	if f.Proof != nil {
+		verdict = f.Proof.Verdict
+	}
+	switch {
+	case f.Status == finding.StatusConfirmed || verdict == "confirmed":
+		return bucketConfirmed
+	case verdict == "refuted":
+		return bucketRefuted
+	case f.Status == finding.StatusDismissed:
+		return bucketDismissed
+	case verdict == "inconclusive":
+		return bucketInconclusive
+	default:
+		return bucketUnproven
+	}
+}
+
+// hasTriage reports whether the AI triage step left a verdict on f.
+func hasTriage(f finding.Finding) bool {
+	return f.Triage != nil || f.Status == finding.StatusTriaged || f.Status == finding.StatusDismissed
 }
 
 func Summarize(findings []finding.Finding) Summary {
@@ -26,35 +70,34 @@ func Summarize(findings []finding.Finding) Summary {
 	}
 	for _, f := range findings {
 		s.BySeverity[f.Severity]++
-		switch f.Status {
-		case finding.StatusDismissed:
-			s.Dismissed++
+		if hasTriage(f) {
 			s.Triaged++
-		case finding.StatusTriaged, finding.StatusConfirmed:
-			s.Triaged++
-			if f.Status == finding.StatusConfirmed {
-				s.Confirmed++
-			}
-		default:
+		} else {
 			s.Untriaged++
+		}
+		switch bucket(f) {
+		case bucketConfirmed:
+			s.Confirmed++
+		case bucketInconclusive:
+			s.Inconclusive++
+		case bucketUnproven:
+			s.Unproven++
+		case bucketRefuted:
+			s.Refuted++
+		case bucketDismissed:
+			s.Dismissed++
 		}
 	}
 	return s
 }
 
-// Markdown renders a human-readable report. Dismissed findings are listed in a
-// separate section.
+// Markdown renders a human-readable report, one section per bucket.
 func Markdown(findings []finding.Finding) string {
 	s := Summarize(findings)
 
-	active := make([]finding.Finding, 0, len(findings))
-	dismissed := make([]finding.Finding, 0)
+	byBucket := make(map[string][]finding.Finding, len(bucketOrder))
 	for _, f := range findings {
-		if f.Status == finding.StatusDismissed {
-			dismissed = append(dismissed, f)
-			continue
-		}
-		active = append(active, f)
+		byBucket[bucket(f)] = append(byBucket[bucket(f)], f)
 	}
 
 	var b strings.Builder
@@ -62,9 +105,12 @@ func Markdown(findings []finding.Finding) string {
 	b.WriteString("## Summary\n\n")
 	fmt.Fprintf(&b, "- Total findings: %d\n", s.Total)
 	fmt.Fprintf(&b, "- Triaged: %d\n", s.Triaged)
+	fmt.Fprintf(&b, "- Untriaged: %d\n", s.Untriaged)
 	fmt.Fprintf(&b, "- Confirmed: %d\n", s.Confirmed)
-	fmt.Fprintf(&b, "- Dismissed: %d\n", s.Dismissed)
-	fmt.Fprintf(&b, "- Untriaged: %d\n\n", s.Untriaged)
+	fmt.Fprintf(&b, "- Inconclusive: %d\n", s.Inconclusive)
+	fmt.Fprintf(&b, "- Unproven: %d\n", s.Unproven)
+	fmt.Fprintf(&b, "- Refuted: %d\n", s.Refuted)
+	fmt.Fprintf(&b, "- Dismissed: %d\n\n", s.Dismissed)
 
 	b.WriteString("### By Severity\n\n")
 	b.WriteString("| Severity | Count |\n")
@@ -74,25 +120,23 @@ func Markdown(findings []finding.Finding) string {
 	}
 	b.WriteString("\n")
 
-	b.WriteString("## Findings\n\n")
-	if len(active) == 0 {
-		b.WriteString("No active findings.\n\n")
-	} else {
-		for _, f := range active {
-			writeFinding(&b, f)
+	for _, name := range bucketOrder {
+		fmt.Fprintf(&b, "## %s\n\n", sectionTitle(name))
+		list := byBucket[name]
+		if len(list) == 0 {
+			fmt.Fprintf(&b, "No %s findings.\n\n", name)
+			continue
 		}
-	}
-
-	b.WriteString("## Dismissed Findings\n\n")
-	if len(dismissed) == 0 {
-		b.WriteString("No dismissed findings.\n")
-	} else {
-		for _, f := range dismissed {
+		for _, f := range list {
 			writeFinding(&b, f)
 		}
 	}
 
 	return strings.TrimRight(b.String(), "\n") + "\n"
+}
+
+func sectionTitle(bucketName string) string {
+	return strings.ToUpper(bucketName[:1]) + bucketName[1:]
 }
 
 func writeFinding(b *strings.Builder, f finding.Finding) {
@@ -106,6 +150,12 @@ func writeFinding(b *strings.Builder, f finding.Finding) {
 	if f.Message != "" {
 		fmt.Fprintf(b, "- Message: %s\n", f.Message)
 	}
+	if f.Proof != nil {
+		fmt.Fprintf(b, "- Proof: %s\n", proofLine(f.Proof))
+		if ev := strings.TrimSpace(scrub.Snippet(f.Proof.Evidence)); ev != "" {
+			fmt.Fprintf(b, "- Evidence: %s\n", ev)
+		}
+	}
 	if f.Triage != nil {
 		fmt.Fprintf(b, "- Exploitable: %t\n", f.Triage.Exploitable)
 		fmt.Fprintf(b, "- Reachable: %t\n", f.Triage.Reachable)
@@ -115,6 +165,14 @@ func writeFinding(b *strings.Builder, f finding.Finding) {
 		}
 	}
 	b.WriteString("\n")
+}
+
+// proofLine is the verdict and oracle, e.g. "refuted (oracle: config)".
+func proofLine(p *finding.Proof) string {
+	if p.Oracle == "" {
+		return p.Verdict
+	}
+	return fmt.Sprintf("%s (oracle: %s)", p.Verdict, p.Oracle)
 }
 
 func displayTitle(f finding.Finding) string {
@@ -202,9 +260,18 @@ func buildRun(findings []finding.Finding) sarifRun {
 			Properties: map[string]any{
 				"findingId": f.ID,
 				"status":    string(f.Status),
+				"bucket":    bucket(f),
 				"tool":      f.Tool,
 				"severity":  string(f.Severity),
 			},
+		}
+		if f.ID != "" {
+			result.PartialFingerprints = map[string]string{"redgreen/" + fingerprint.Version: f.ID}
+		}
+		if f.Proof != nil {
+			result.Properties["proofVerdict"] = f.Proof.Verdict
+			result.Properties["proofOracle"] = f.Proof.Oracle
+			result.Properties["proofEvidence"] = scrub.Snippet(f.Proof.Evidence)
 		}
 		if f.Triage != nil {
 			result.Properties["triage"] = map[string]any{
@@ -283,11 +350,12 @@ type sarifRule struct {
 }
 
 type sarifResult struct {
-	RuleID     string          `json:"ruleId"`
-	Level      string          `json:"level,omitempty"`
-	Message    sarifMessage    `json:"message"`
-	Locations  []sarifLocation `json:"locations,omitempty"`
-	Properties map[string]any  `json:"properties,omitempty"`
+	PartialFingerprints map[string]string `json:"partialFingerprints,omitempty"`
+	RuleID              string            `json:"ruleId"`
+	Level               string            `json:"level,omitempty"`
+	Message             sarifMessage      `json:"message"`
+	Locations           []sarifLocation   `json:"locations,omitempty"`
+	Properties          map[string]any    `json:"properties,omitempty"`
 }
 
 type sarifMessage struct {

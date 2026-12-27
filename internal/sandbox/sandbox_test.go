@@ -18,12 +18,16 @@ type fakeDocker struct {
 	calls    [][]string
 	probeOut []byte
 	probeErr error
+	rmErr    error
 }
 
 func (f *fakeDocker) Output(_ context.Context, args []string) ([]byte, error) {
 	f.calls = append(f.calls, args)
 	if hasArg(args, "/probe/probe.js") {
 		return f.probeOut, f.probeErr
+	}
+	if f.rmErr != nil && (args[0] == "rm" || (len(args) > 1 && args[0] == "network" && args[1] == "rm")) {
+		return nil, f.rmErr
 	}
 	return nil, nil
 }

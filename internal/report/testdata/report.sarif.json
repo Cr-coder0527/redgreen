@@ -52,6 +52,7 @@
             }
           ],
           "properties": {
+            "bucket": "confirmed",
             "findingId": "f-1",
             "severity": "high",
             "status": "confirmed",
@@ -62,6 +63,9 @@
               "reachable": true,
               "severity": "high"
             }
+          },
+          "partialFingerprints": {
+            "redgreen/v1": "f-1"
           }
         },
         {
@@ -83,6 +87,7 @@
             }
           ],
           "properties": {
+            "bucket": "dismissed",
             "findingId": "f-2",
             "severity": "medium",
             "status": "dismissed",
@@ -93,6 +98,9 @@
               "reachable": false,
               "severity": "low"
             }
+          },
+          "partialFingerprints": {
+            "redgreen/v1": "f-2"
           }
         },
         {
@@ -115,10 +123,14 @@
             }
           ],
           "properties": {
+            "bucket": "unproven",
             "findingId": "f-3",
             "severity": "critical",
             "status": "raw",
             "tool": "semgrep"
+          },
+          "partialFingerprints": {
+            "redgreen/v1": "f-3"
           }
         }
       ]

@@ -35,7 +35,7 @@ func (g pattern) Generate(_ context.Context, dir string, f finding.Finding, res 
 		return locktest.Test{}, fmt.Errorf("finding %s: proof holds a secret value from an older redgreen; run prove again", f.ID)
 	}
 	expected := fmt.Sprintf("construct still present: %s", strings.TrimSpace(r.pattern))
-	content := presentScript(f.ID, "pattern", r.path, r.pattern, allowedMatches(dir, r.path, r.pattern, r.rank), matchesElsewhere(dir, r.path, r.pattern), res.Reproducer.Command, expected)
+	content := presentScript(f.ID, "pattern", r.path, r.pattern, allowedMatches(dir, r.path, r.pattern, r.rank), allowedFlat(dir, r.path, r.pattern, r.rank), matchesElsewhere(dir, r.path, r.pattern), res.Reproducer.Command, expected)
 	t := locktest.Test{
 		Path:    testName(f, "pattern"),
 		Content: []byte(content),

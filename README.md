@@ -7,7 +7,7 @@ scanners, confirms each finding with ordinary code (no AI in the verdict), and t
 confirmed finding into a small test that fails while the bug exists and passes once you
 fix it. Red to green.
 
-> Status: early (v0.5). Expect rough edges.
+> Status: early (v0.6). Expect rough edges.
 
 ## How it works
 
@@ -18,6 +18,8 @@ redgreen prove <dir>           # re-check each finding with a non-AI oracle -> .
 redgreen lock <dir>            # write a red test per confirmed finding into .redgreen/tests/
 redgreen lock --verify <dir>   # re-run the saved tests: green means fixed, red means still there
 redgreen report <dir>          # write .redgreen/report.md and .redgreen/report.sarif
+redgreen baseline <dir>        # scan and write .redgreen-baseline.json: accept today's findings
+redgreen check [--no-verify] <dir>  # scan, prove, re-run saved tests; exit 1 on new or red
 ```
 
 1. **Find.** gitleaks, trivy, osv-scanner, checkov and opengrep run as containers with the
@@ -40,6 +42,22 @@ Needs Go 1.23+ and Docker.
 go install github.com/Munawarhussain729/redgreen/cmd/redgreen@latest
 ```
 
+### From a release binary
+
+Each tagged release attaches `redgreen_<version>_<os>_<arch>.tar.gz` for linux and darwin,
+amd64 and arm64, plus `checksums.txt`. Replace the version and platform in this example:
+
+```
+VERSION=0.6.0
+PLATFORM=linux_amd64
+BASE=https://github.com/Munawarhussain729/redgreen/releases/download/v$VERSION
+curl -fsSLO "$BASE/redgreen_${VERSION}_${PLATFORM}.tar.gz"
+curl -fsSLO "$BASE/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt     # on macOS: shasum -a 256 --ignore-missing -c checksums.txt
+tar -xzf "redgreen_${VERSION}_${PLATFORM}.tar.gz" redgreen
+sudo install -m 0755 redgreen /usr/local/bin/redgreen
+```
+
 ## Try it
 
 ```
@@ -59,6 +77,99 @@ Everything is written under `.redgreen/` in the scanned directory. Add it to `.g
 or commit `.redgreen/tests/` if you want the regression tests in your repo. redgreen refuses
 to run if `.redgreen` or anything inside it is a symlink.
 
+## Baseline and check
+
+`redgreen baseline <dir>` scans the project and writes `.redgreen-baseline.json` at its root.
+Commit that file. It lists each finding by id, rule and path, never by snippet or value.
+Running it again keeps the `suppress` list. A suppression needs a reason:
+
+```json
+{
+  "version": 1,
+  "findings": [{ "id": "9b05ff442f358703d04b433036a2c43d", "rule": "aws-access-token", "path": "config.env" }],
+  "suppress": [{ "id": "d58f49dfbdb34bb439c77e28684893f3", "reason": "test fixture, not a real key" }]
+}
+```
+
+`redgreen check <dir>` scans, runs the proof oracles and re-runs any saved tests, then
+judges each finding. It writes `.redgreen/report.md` and `.redgreen/report.sarif` and exits:
+
+- `0` pass: every finding is in the baseline, suppressed or refuted, and no saved test is red
+  outside the baseline.
+- `1` fail: a new finding (not baselined, suppressed or refuted), or a saved test still red
+  for a finding that is not accepted. Each failure prints its file, line, rule, verdict and
+  evidence.
+- `2` could not complete: a scanner did not run, the baseline is invalid, or a step failed.
+  A baseline never turns an incomplete scan into a pass.
+
+With no baseline file, every finding that is not refuted counts as new. `--no-verify` skips
+running the saved tests and judges findings only. The baseline file is read as untrusted
+input: it must be at most 1 MiB, must not be a symlink, and must match the schema exactly.
+
+Saved tests live in `.redgreen/tests/`, and `status.json` there says which finding each one
+covers. If the tests are committed without `status.json`, `check` exits `2` rather than
+guess. On a fresh checkout with no `.redgreen/`, `check` finds no saved tests and judges
+findings only.
+
+## CI
+
+The repository ships a composite GitHub Action at `action.yml`. It builds redgreen from its own
+source at the action's ref, then runs `redgreen check` on a path. It uploads
+`.redgreen/report.sarif` to code scanning, adds `.redgreen/report.md` to the job summary, and
+fails the job with check's exit code: `0` pass, `1` new or still-red findings, `2` could not
+complete.
+
+| Input         | Default | Meaning                                                                                  |
+|---------------|---------|------------------------------------------------------------------------------------------|
+| `path`        | `.`     | Directory to check, relative to the workspace                                            |
+| `verify`      | `true`  | `true` runs the saved lock tests too; `false` passes `--no-verify`                       |
+| `upload-sarif`| `true`  | Upload the SARIF report to code scanning (needs `security-events: write`)                |
+
+The output `exit-code` holds check's exit code.
+
+```yaml
+name: redgreen
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: Munawarhussain729/redgreen@v0.6.0
+        with:
+          path: .
+```
+
+Pin the action to a release tag or to a full commit SHA.
+
+Permissions: `contents: read` is enough to check. `security-events: write` is needed only for the
+SARIF upload. On pull requests from forks the token cannot write code scanning results, so the
+upload step logs a warning and the job result still follows check's exit code.
+
+On pull requests the action reads the baseline from the base branch, so a pull request cannot
+accept its own findings. Commit the first baseline to the base branch, or set
+`trust-head-baseline: "true"` if you would rather review baseline changes yourself. Protect
+`.redgreen-baseline.json` and `.redgreen/tests/` with CODEOWNERS: a pull request can still edit
+or delete saved tests. Saved tests run with only `PATH`, `HOME`, `TMPDIR` and locale variables.
+
+Do not run this action from `pull_request_target`. The lock tests are shell scripts from the
+checked-out repository. Under `pull_request_target` they would run with a write-scoped token and
+repository secrets against code from a fork. Use `pull_request` as in the example.
+
+### Install in CI without the action
+
+Use the release binary in a job when you do not want the composite action. Follow the
+[release binary steps](#from-a-release-binary) and then run `redgreen check <path>` yourself.
+
 ## MCP server
 
 `redgreen mcp` runs the pipeline as MCP tools over stdio, so an agent can drive it
@@ -75,7 +186,10 @@ directory); relative `dir` values resolve against the root and anything outside 
 is refused. `redgreen_triage` is off by default because it sends redacted findings
 to an AI CLI — start with `--allow-triage` to expose it. `redgreen_verify` is off
 by default because it executes shell scripts in the project's `.redgreen/tests/`
-directory — start with `--allow-verify` only for repos you trust.
+directory — start with `--allow-verify` only for repos you trust. With `--allow-verify`
+it also serves `redgreen_check`, which returns `pass` and the `failures` still open (new
+findings and red tests, with file, line and evidence); the agent is done when `pass` is true.
+`redgreen_verify` lists its still-red tests the same way.
 
 ## What leaves your machine
 
@@ -139,6 +253,13 @@ will vary with project size and network speed.
   show that the request succeeds, or that middleware outside the file enforces the check, so
   these are never confirmed and get no lock test. Review each one.
   `redgreen sandbox` can replay them in Docker; see above.
+- Published documentation keys (ending in `EXAMPLE` or `EXAMPLEKEY`) are not reported.
+- Finding ids come from the flagged code, so they survive line moves. Editing that line, renaming
+  the file, or adding an identical line above it gives a new id. Ids from 0.5.x do not carry over:
+  run `scan`, `prove` and `lock` again after upgrading.
+- A baseline accepts a flagged line, not a particular value or position. Replacing a baselined
+  secret with another on the same line, or fixing one of several identical lines while adding the
+  same line elsewhere in the file, is not reported as new.
 - Generated tests are POSIX shell and read files; they do not exercise a running app.
 - Generated secret and pattern tests count matching lines in the whole file, not a fixed line
   number, so adding or moving lines does not turn them green. When several identical lines
@@ -191,7 +312,8 @@ cp -r skills/redgreen ~/.claude/skills/
 
 ## Roadmap
 
-More oracles and test generators.
+More lockfile types (pnpm, yarn, poetry, cargo), offline rules, parallel scanners, reachability
+for dependency findings, and more oracles and test generators.
 
 ## Contribute and give feedback
 

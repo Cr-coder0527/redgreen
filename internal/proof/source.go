@@ -59,6 +59,9 @@ func readFile(dir, rel string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := noSymlinks(dir, full); err != nil {
+		return nil, fmt.Errorf("%s: %w", rel, err)
+	}
 	info, err := os.Stat(full)
 	if err != nil {
 		return nil, err
@@ -67,6 +70,29 @@ func readFile(dir, rel string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a readable source file", rel)
 	}
 	return os.ReadFile(full)
+}
+
+// noSymlinks rejects a path under dir when any component below dir is a
+// symlink. Oracles run on the host, so a link inside the project could
+// otherwise point at a file outside it, such as ~/.ssh or a cloud key.
+func noSymlinks(dir, full string) error {
+	rel, err := filepath.Rel(dir, full)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("resolves outside the project")
+	}
+	cur := dir
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			// a missing component is reported by the caller's stat
+			return nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("is or sits under a symlink")
+		}
+	}
+	return nil
 }
 
 // readLines loads the file a finding points at and splits it into lines.

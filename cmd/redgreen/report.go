@@ -28,13 +28,17 @@ type reportSummary struct {
 	Confirmed    int    `json:"confirmed"`
 	Dismissed    int    `json:"dismissed"`
 	Untriaged    int    `json:"untriaged"`
+	Triaged      int    `json:"triaged"`
+	Inconclusive int    `json:"inconclusive"`
+	Refuted      int    `json:"refuted"`
+	Unproven     int    `json:"unproven"`
 	MarkdownPath string `json:"markdownPath"`
 	SARIFPath    string `json:"sarifPath"`
 }
 
 func (s *reportSummary) text() string {
-	return fmt.Sprintf("%d findings (%d confirmed, %d dismissed, %d untriaged) -> %s, %s",
-		s.Total, s.Confirmed, s.Dismissed, s.Untriaged, s.MarkdownPath, s.SARIFPath)
+	return fmt.Sprintf("%d findings (%d confirmed, %d inconclusive, %d refuted, %d dismissed, %d unproven; %d triaged, %d untriaged) -> %s, %s",
+		s.Total, s.Confirmed, s.Inconclusive, s.Refuted, s.Dismissed, s.Unproven, s.Triaged, s.Untriaged, s.MarkdownPath, s.SARIFPath)
 }
 
 func runReport(_ context.Context, args []string) int {
@@ -54,12 +58,19 @@ func runReport(_ context.Context, args []string) int {
 // reportDir merges triage and proof state into
 // dir/.redgreen/report.md and dir/.redgreen/report.sarif.
 func reportDir(dir string) (*reportSummary, error) {
+	_, s, err := writeReport(dir)
+	return s, err
+}
+
+// writeReport is reportDir that also returns the merged findings, so the
+// check can judge them without reading the report back.
+func writeReport(dir string) ([]finding.Finding, *reportSummary, error) {
 	if err := statedir.Check(dir); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	findings, scanned, err := loadReportFindings(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	records, err := store.Load(dir)
@@ -69,31 +80,35 @@ func reportDir(dir string) (*reportSummary, error) {
 		}
 		findings = mergeProofs(findings, records)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
 
 	mdPath := filepath.Join(dir, reportMDFile)
 	sarifPath := filepath.Join(dir, reportSARIFFile)
 	if err := os.MkdirAll(filepath.Dir(mdPath), 0o755); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := os.WriteFile(mdPath, []byte(report.Markdown(findings)), 0o644); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sarifData, err := report.SARIF(findings)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := os.WriteFile(sarifPath, sarifData, 0o644); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	s := report.Summarize(findings)
-	return &reportSummary{
+	return findings, &reportSummary{
 		Total:        s.Total,
 		Confirmed:    s.Confirmed,
 		Dismissed:    s.Dismissed,
 		Untriaged:    s.Untriaged,
+		Triaged:      s.Triaged,
+		Inconclusive: s.Inconclusive,
+		Refuted:      s.Refuted,
+		Unproven:     s.Unproven,
 		MarkdownPath: mdPath,
 		SARIFPath:    sarifPath,
 	}, nil
@@ -182,6 +197,7 @@ func mergeProofs(findings []finding.Finding, records []store.Record) []finding.F
 			if rec.Result.Verdict == proof.VerdictConfirmed {
 				f.Status = finding.StatusConfirmed
 			}
+			f.Proof = proofOf(rec.Result)
 			index[f.ID] = len(out)
 			out = append(out, f)
 			continue
@@ -189,6 +205,19 @@ func mergeProofs(findings []finding.Finding, records []store.Record) []finding.F
 		if rec.Result.Verdict == proof.VerdictConfirmed {
 			out[i].Status = finding.StatusConfirmed
 		}
+		// one verdict per finding: a confirmed proof is never replaced
+		if out[i].Proof == nil || out[i].Proof.Verdict != string(proof.VerdictConfirmed) {
+			out[i].Proof = proofOf(rec.Result)
+		}
 	}
 	return out
+}
+
+// proofOf keeps the verdict, oracle and redacted evidence of a proof result.
+func proofOf(res proof.Result) *finding.Proof {
+	return &finding.Proof{
+		Verdict:  string(res.Verdict),
+		Oracle:   res.Oracle,
+		Evidence: scrub.Snippet(res.Evidence),
+	}
 }

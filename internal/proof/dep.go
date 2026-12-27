@@ -153,8 +153,8 @@ func (o depOracle) Prove(ctx context.Context, dir string, f finding.Finding) (Re
 	pinned, found, present := manifestVersion(data, base, meta.pkg)
 	if base == "go.sum" {
 		if modData, err := readFile(dir, filepath.Join(filepath.Dir(path), "go.mod")); err == nil {
-			if v, ok := linePinnedVersion(strings.Split(string(modData), "\n"), meta.pkg); ok {
-				pinned, found, present = v, true, true
+			if v, ok, mod := goModVersion(modData, meta.pkg); mod {
+				pinned, found, present = v, ok, true
 			}
 		}
 	}
@@ -454,8 +454,7 @@ func pinnedVersion(data []byte, base, pkg string) (string, bool) {
 func manifestVersion(data []byte, base, pkg string) (string, bool, bool) {
 	switch base {
 	case "go.mod":
-		v, ok := linePinnedVersion(strings.Split(string(data), "\n"), pkg)
-		return v, ok, ok
+		return goModVersion(data, pkg)
 	case "go.sum":
 		v, ok := goSumVersion(data, pkg)
 		return v, ok, ok
@@ -501,6 +500,86 @@ func linePinnedVersion(lines []string, pkg string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// goModVersion returns the version go.mod actually builds pkg at. A replace
+// directive wins over the require line: the replacement's version is the
+// effective one, and a local-path replacement has none, so the module is
+// present but not pinned. A versioned replace applies only to that version.
+// The bool results are found (an exact version) and present (mentioned).
+func goModVersion(data []byte, pkg string) (string, bool, bool) {
+	match := func(field string) bool {
+		return field == pkg || strings.HasSuffix(field, "/"+pkg)
+	}
+	kind := ""
+	required := ""
+	type replacement struct{ lhsVersion, rhsVersion string }
+	var replaces []replacement
+	present := false
+	for _, raw := range strings.Split(string(data), "\n") {
+		line := raw
+		if i := strings.Index(line, "//"); i >= 0 {
+			line = line[:i]
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		inBlock := kind != ""
+		if !inBlock {
+			switch {
+			case len(fields) == 2 && fields[1] == "(":
+				kind = fields[0]
+				continue
+			case fields[0] == "require" || fields[0] == "replace":
+				kind, fields = fields[0], fields[1:]
+			default:
+				continue
+			}
+		} else if fields[0] == ")" {
+			kind = ""
+			continue
+		}
+		switch kind {
+		case "require":
+			if len(fields) >= 2 && match(fields[0]) {
+				present = true
+				if depVersionish.MatchString(fields[1]) {
+					required = fields[1]
+				}
+			}
+		case "replace":
+			arrow := slices.Index(fields, "=>")
+			if arrow < 1 || !match(fields[0]) {
+				continue
+			}
+			present = true
+			r := replacement{}
+			if arrow >= 2 && depVersionish.MatchString(fields[1]) {
+				r.lhsVersion = fields[1]
+			}
+			if rhs := fields[arrow+1:]; len(rhs) >= 2 && depVersionish.MatchString(rhs[1]) {
+				r.rhsVersion = rhs[1]
+			}
+			replaces = append(replaces, r)
+		}
+		if !inBlock {
+			kind = ""
+		}
+	}
+	for _, r := range replaces {
+		if r.lhsVersion != "" && r.lhsVersion != required {
+			continue
+		}
+		if r.rhsVersion == "" {
+			return "", false, present
+		}
+		return r.rhsVersion, true, true
+	}
+	if required == "" {
+		return "", false, present
+	}
+	return required, true, true
 }
 
 func goSumVersion(data []byte, pkg string) (string, bool) {

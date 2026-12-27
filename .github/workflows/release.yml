@@ -1,0 +1,61 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check tag matches the CLI version
+        run: |
+          version="${TAG#v}"
+          if ! grep -q "^const version = \"$version\"\$" cmd/redgreen/version.go; then
+            echo "cmd/redgreen/version.go does not declare version $version" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build binaries
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for goos in linux darwin; do
+            for goarch in amd64 arm64; do
+              name="redgreen_${VERSION}_${goos}_${goarch}"
+              stage="$(mktemp -d)"
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+                go build -trimpath -o "$stage/redgreen" ./cmd/redgreen
+              tar -C "$stage" -czf "dist/$name.tar.gz" redgreen
+              rm -rf "$stage"
+            done
+          done
+          (cd dist && sha256sum ./*.tar.gz > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: Attach assets to the release
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          fi
+          # No --clobber: published assets are never replaced silently.
+          gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt

@@ -27,6 +27,11 @@ Run in order, passing the project directory as `<dir>`:
 6. `redgreen report <dir>` — write `.redgreen/report.md` and `.redgreen/report.sarif`.
 7. Rescan after fixing (`redgreen scan ...`) to confirm the finding is gone and catch regressions.
 
+For CI or to know when the work is done, `redgreen check <dir>` does the scan, proofs and saved
+tests in one step: exit 0 pass, 1 new or still-red findings, 2 could not complete.
+`redgreen baseline <dir>` records current findings so that only new ones fail. Never add a finding
+to the baseline or suppress it without asking the user.
+
 `redgreen triage <dir>` is optional; it writes `.redgreen/triaged.json`.
 
 ## Reading verdicts
@@ -38,7 +43,7 @@ Run in order, passing the project directory as `<dir>`:
 ## Safety rules
 
 - Ask the user before running `redgreen triage`: it sends redacted finding details to an AI CLI (the CLI may read files in the scanned dir with read-only tools).
-- Ask the user before running `redgreen lock --verify` on code they did not write: it executes shell scripts from the project's `.redgreen/tests/`.
+- Ask the user before running `redgreen lock --verify` or `redgreen check` on code they did not write: it executes shell scripts from the project's `.redgreen/tests/`.
 - Never edit or delete a generated test just to make it pass/green. Fix the code instead.
 - A green test means only that specific check passes. Rescan after fixing.
 - Secret/pattern tests count matching lines in the whole file (not a fixed line): moving lines won't green them, but removing any identical line can, so rescan to confirm. Regenerate old-version tests with `scan`, `prove`, `lock`.

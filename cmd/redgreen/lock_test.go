@@ -65,3 +65,19 @@ func TestLockVerifyExitsNonZeroWhenOneOfManyRed(t *testing.T) {
 		t.Fatal("lock --verify exited 0 with one red test among green ones")
 	}
 }
+
+// A finding that cannot be locked must not stop the others, but the run
+// still exits non-zero so CI sees it.
+func TestLockExitsNonZeroWhenAFindingFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".redgreen"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proofs := `[{"findingId":"no-target","verdict":"confirmed","reproducer":{"kind":"pattern","files":{}}}]`
+	if err := os.WriteFile(filepath.Join(dir, ".redgreen", "proofs.json"), []byte(proofs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := runLock(context.Background(), []string{dir}); code == 0 {
+		t.Fatal("lock exited 0 although a finding could not be locked")
+	}
+}

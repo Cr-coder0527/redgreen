@@ -81,6 +81,7 @@ func (r *Runner) Run(ctx context.Context, dir string) (*Result, error) {
 		res.Findings[i].Location.Path = normalizePath(res.Findings[i].Location.Path)
 	}
 	res.Findings = dropStateFindings(res.Findings)
+	res.Findings = dropExampleKeyFindings(src, res.Findings)
 	res.Findings = Dedup(res.Findings)
 	return res, nil
 }
@@ -91,9 +92,9 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	if err != nil {
 		return nil, fmt.Errorf("image unavailable: %w", err)
 	}
-	// +r2 invalidates entries written before killed scans stopped being
-	// recorded as clean.
-	version := t.version() + "+r2"
+	// +r3 invalidates entries written before killed scans stopped being
+	// recorded as clean and before checkov paths lost their mount prefix.
+	version := t.version() + "+r3"
 	if t.rules {
 		version += "+rules." + rulesVersion()
 	}
@@ -172,6 +173,10 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	// "found issues" — keep the report.
 	for i := range fs {
 		fs[i].Tool = t.name
+		// checkov names files after the /src mount rather than the project
+		if t.name == "checkov" {
+			fs[i].Location.Path = strings.TrimPrefix(normalizePath(fs[i].Location.Path), "src/")
+		}
 	}
 	// Caching is best-effort; a write failure must not lose the scan.
 	_ = r.cache.Store(commit, t.name, version, digest, fs)

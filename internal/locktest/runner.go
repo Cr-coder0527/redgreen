@@ -16,11 +16,14 @@ import (
 	"github.com/Munawarhussain729/redgreen/internal/finding"
 	"github.com/Munawarhussain729/redgreen/internal/locktest/store"
 	"github.com/Munawarhussain729/redgreen/internal/proof"
+	"github.com/Munawarhussain729/redgreen/internal/sarif"
+	"github.com/Munawarhussain729/redgreen/internal/stage1"
 )
 
 const (
 	testsDir  = ".redgreen/tests"
 	stateFile = ".redgreen/tests/status.json"
+	scanFile  = ".redgreen/findings.sarif"
 )
 
 // State is the observed colour of a saved test: red while the issue is
@@ -48,10 +51,19 @@ type Rejected struct {
 	Reason    string `json:"reason"`
 }
 
+// Failure records a finding whose test could not be written or run. The
+// lock goes on with the other findings and reports the failure at the end.
+type Failure struct {
+	FindingID string `json:"findingId"`
+	Path      string `json:"path,omitempty"`
+	Reason    string `json:"reason"`
+}
+
 // Report is the outcome of a lock or verify run.
 type Report struct {
 	Saved    []Saved
 	Rejected []Rejected
+	Failed   []Failure
 }
 
 // executor runs a generated test in the project directory and returns its
@@ -64,6 +76,7 @@ func shellExecutor(ctx context.Context, dir string, argv []string) (int, string,
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
+	cmd.Env = testEnv()
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -76,6 +89,18 @@ func shellExecutor(ctx context.Context, dir string, argv []string) (int, string,
 		return ee.ExitCode(), out.String(), nil
 	}
 	return 0, out.String(), err
+}
+
+// testEnv is all a saved test gets. The scripts come from the repository, so
+// tokens in the caller's environment must not reach them.
+func testEnv() []string {
+	env := []string{}
+	for _, k := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
 }
 
 // generatorSet builds a Test from a confirmed proof. A generator.Registry
@@ -94,67 +119,160 @@ func NewRunner(gen generatorSet) *Runner {
 	return &Runner{gen: gen, exec: shellExecutor}
 }
 
-// Lock writes a test for every confirmed proof with a reproducer, runs it,
-// and keeps only those that fail. A test that passes on the current tree
-// cannot lock the issue and is rejected.
+// Lock writes a test for every confirmed proof whose finding is in the
+// latest scan, runs it, and keeps only those that fail. A test that passes
+// on the current tree cannot lock the issue and is rejected. Tests saved by
+// earlier locks stay, so verify still guards findings that have since been
+// fixed. A finding that cannot be locked is recorded in Failed and the
+// others go on.
 func (r *Runner) Lock(ctx context.Context, dir string) (*Report, error) {
 	recs, err := store.Load(dir)
 	if err != nil {
 		return nil, err
 	}
+	scan, err := latestScan(dir)
+	if err != nil {
+		return nil, err
+	}
+	recs = inScan(recs, scan)
+	prev, err := readStateIfPresent(dir)
+	if err != nil {
+		return nil, err
+	}
 
 	report := &Report{}
-	states := make([]Saved, 0)
+	var fresh []Saved
 	rankRepeats(recs)
 	for _, rec := range recs {
 		if rec.Result.Verdict != proof.VerdictConfirmed || rec.Result.Reproducer == nil {
 			continue
 		}
-		t, err := r.gen.Generate(ctx, dir, rec.Finding, rec.Result)
-		if err != nil {
-			return nil, err
+		saved, ok := r.lockOne(ctx, dir, rec, report)
+		if ok {
+			fresh = append(fresh, saved)
+			report.Saved = append(report.Saved, saved)
 		}
-		if err := checkTestPath(t.Path); err != nil {
-			return nil, err
-		}
-
-		full := filepath.Join(dir, t.Path)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(full, t.Content, 0o644); err != nil {
-			return nil, err
-		}
-
-		code, _, err := r.exec(ctx, dir, t.RunCmd)
-		if err != nil {
-			return nil, fmt.Errorf("run test %s: %w", t.Path, err)
-		}
-		if code == 0 {
-			if err := os.Remove(full); err != nil {
-				return nil, err
-			}
-			report.Rejected = append(report.Rejected, Rejected{
-				FindingID: rec.Finding.ID,
-				Path:      t.Path,
-				Reason:    "test passed on the vulnerable tree",
-			})
-			continue
-		}
-		saved := Saved{
-			FindingID: rec.Finding.ID,
-			Path:      t.Path,
-			RunCmd:    t.RunCmd,
-			State:     StateRed,
-		}
-		states = append(states, saved)
-		report.Saved = append(report.Saved, saved)
 	}
 
+	replaced := map[string]bool{}
+	for _, s := range fresh {
+		replaced[s.FindingID] = true
+	}
+	states := make([]Saved, 0, len(prev)+len(fresh))
+	for _, s := range prev {
+		if !replaced[s.FindingID] {
+			states = append(states, s)
+		}
+	}
+	states = append(states, fresh...)
 	if err := writeState(dir, states); err != nil {
 		return nil, err
 	}
 	return report, nil
+}
+
+// lockOne generates, writes and runs the test for one proof. It returns the
+// saved test when the test is red. Otherwise the file it wrote is put back
+// as it was, and the outcome goes into the report.
+func (r *Runner) lockOne(ctx context.Context, dir string, rec store.Record, report *Report) (Saved, bool) {
+	id := rec.Result.FindingID
+	fail := func(path string, err error) (Saved, bool) {
+		report.Failed = append(report.Failed, Failure{FindingID: id, Path: path, Reason: err.Error()})
+		return Saved{}, false
+	}
+
+	t, err := r.gen.Generate(ctx, dir, rec.Finding, rec.Result)
+	if err != nil {
+		return fail("", err)
+	}
+	if err := checkTestPath(t.Path); err != nil {
+		return fail(t.Path, err)
+	}
+
+	full := filepath.Join(dir, t.Path)
+	orig, readErr := os.ReadFile(full)
+	existed := readErr == nil
+	restore := func() error {
+		if existed {
+			return os.WriteFile(full, orig, 0o644)
+		}
+		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return fail(t.Path, err)
+	}
+	if err := os.WriteFile(full, t.Content, 0o644); err != nil {
+		return fail(t.Path, err)
+	}
+
+	code, _, err := r.exec(ctx, dir, t.RunCmd)
+	if err != nil {
+		if rerr := restore(); rerr != nil {
+			err = fmt.Errorf("%w; restore %s: %v", err, t.Path, rerr)
+		}
+		return fail(t.Path, fmt.Errorf("run test: %w", err))
+	}
+	if code == 0 {
+		if err := restore(); err != nil {
+			return fail(t.Path, err)
+		}
+		report.Rejected = append(report.Rejected, Rejected{
+			FindingID: id,
+			Path:      t.Path,
+			Reason:    "test passed on the vulnerable tree",
+		})
+		return Saved{}, false
+	}
+	return Saved{
+		FindingID: id,
+		Path:      t.Path,
+		RunCmd:    t.RunCmd,
+		State:     StateRed,
+	}, true
+}
+
+// latestScan returns the IDs of the findings in the latest scan, or nil when
+// no scan has been written.
+func latestScan(dir string) (map[string]bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, scanFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read findings: %w", err)
+	}
+	fs, err := sarif.Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse findings: %w", err)
+	}
+	ids := make(map[string]bool, len(fs))
+	for _, f := range fs {
+		id := f.ID
+		if id == "" {
+			id = stage1.Fingerprint(f)
+		}
+		ids[id] = true
+	}
+	return ids, nil
+}
+
+// inScan keeps the proofs whose finding the latest scan reports. A proof for
+// a finding the scan no longer reports is left over from an earlier scan.
+// With no scan on record every proof is kept.
+func inScan(recs []store.Record, scan map[string]bool) []store.Record {
+	if scan == nil {
+		return recs
+	}
+	out := make([]store.Record, 0, len(recs))
+	for _, rec := range recs {
+		if scan[rec.Result.FindingID] {
+			out = append(out, rec)
+		}
+	}
+	return out
 }
 
 // rankRepeats numbers the confirmed findings that flag the same pattern in
@@ -234,6 +352,15 @@ func checkTestPath(p string) error {
 		return fmt.Errorf("test path %q is outside %s", p, testsDir)
 	}
 	return nil
+}
+
+// readStateIfPresent returns the saved tests, or none when no lock has run.
+func readStateIfPresent(dir string) ([]Saved, error) {
+	states, err := readState(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return states, err
 }
 
 func readState(dir string) ([]Saved, error) {

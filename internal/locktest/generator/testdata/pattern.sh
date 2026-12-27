@@ -22,4 +22,17 @@ if [ "$count" -gt 0 ]; then
   echo 'construct still present: fmt\.Sprintf' >&2
   exit 1
 fi
+flat=$(PATTERN="$pattern" awk '{ l = $0; sub(/\\[[:space:]]*$/, "", l); buf = buf l " " }
+END {
+  gsub(/[[:space:]]+/, " ", buf); n = 0
+  while (length(buf) > 0 && match(buf, ENVIRON["PATTERN"])) {
+    if (RLENGTH > 0) { n++; buf = substr(buf, RSTART + RLENGTH) }
+    else { buf = substr(buf, RSTART + 1) }
+  }
+  print n
+}' "$file")
+if [ "$flat" -gt 0 ]; then
+  echo 'construct still present: fmt\.Sprintf (across lines)' >&2
+  exit 1
+fi
 echo fixed

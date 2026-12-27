@@ -12,11 +12,14 @@ import (
 )
 
 // lockSummary is the result of a lock or verify run; it doubles as the
-// MCP tools' structured output.
+// MCP tools' structured output. Red lists the verified tests still failing,
+// with the file and evidence of each finding, so an agent knows what is left.
 type lockSummary struct {
 	Verify   bool                `json:"verify"`
 	Saved    []locktest.Saved    `json:"saved"`
 	Rejected []locktest.Rejected `json:"rejected,omitempty"`
+	Failed   []locktest.Failure  `json:"failed,omitempty"`
+	Red      []Issue             `json:"red,omitempty"`
 }
 
 func (s *lockSummary) text() string {
@@ -26,6 +29,9 @@ func (s *lockSummary) text() string {
 	}
 	for _, r := range s.Rejected {
 		fmt.Fprintf(&b, "rejected %s %s: %s\n", r.FindingID, r.Path, r.Reason)
+	}
+	for _, f := range s.Failed {
+		fmt.Fprintf(&b, "failed %s %s: %s\n", f.FindingID, f.Path, f.Reason)
 	}
 	if b.Len() == 0 {
 		return "no tests saved"
@@ -69,6 +75,13 @@ func runLock(ctx context.Context, args []string) int {
 	for _, r := range s.Rejected {
 		fmt.Fprintf(os.Stderr, "rejected %s %s: %s\n", r.FindingID, r.Path, r.Reason)
 	}
+	for _, f := range s.Failed {
+		fmt.Fprintf(os.Stderr, "failed %s %s: %s\n", f.FindingID, f.Path, f.Reason)
+	}
+	if len(s.Failed) > 0 {
+		fmt.Fprintf(os.Stderr, "lock: %d finding(s) could not be locked\n", len(s.Failed))
+		return 1
+	}
 	if len(s.Rejected) > 0 && !verify {
 		return 1
 	}
@@ -107,5 +120,10 @@ func lockDir(ctx context.Context, dir string, verify bool) (*lockSummary, error)
 	if err != nil {
 		return nil, err
 	}
-	return &lockSummary{Verify: verify, Saved: rep.Saved, Rejected: rep.Rejected}, nil
+	s := &lockSummary{Verify: verify, Saved: rep.Saved, Rejected: rep.Rejected, Failed: rep.Failed}
+	if verify {
+		findings, _ := loadFindings(dir)
+		s.Red = redIssues(findings, rep.Saved)
+	}
+	return s, nil
 }
