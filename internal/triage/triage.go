@@ -199,7 +199,7 @@ func runBatch(ctx context.Context, a adapter.CliAdapter, batch []finding.Finding
 	}
 	verdicts, retryParseErr := parseVerdicts(resp.Text)
 	if retryParseErr != nil {
-		return map[string]verdict{}, nil
+		return nil, fmt.Errorf("malformed triage output after retry: %w", retryParseErr)
 	}
 	return verdicts, nil
 }
