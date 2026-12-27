@@ -1,0 +1,64 @@
+package stage1
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/Munawarhussain729/redgreen/internal/finding"
+)
+
+// keyToken is a run of characters a credential is typically written with.
+var keyToken = regexp.MustCompile(`[A-Za-z0-9/+=_-]{16,}`)
+
+// publishedExample matches the placeholder keys vendors print in their docs,
+// such as AKIAIOSFODNN7EXAMPLE and wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY.
+var publishedExample = regexp.MustCompile(`EXAMPLE(KEY)?$`)
+
+// isExampleKeyLine reports whether a line holds only published example keys.
+// Every long token must be one: a single real-looking token on the same line
+// keeps the line in scope, so a real key next to a docs key is still reported.
+func isExampleKeyLine(line string) bool {
+	found := false
+	for _, tok := range keyToken.FindAllString(line, -1) {
+		if publishedExample.MatchString(tok) {
+			found = true
+			continue
+		}
+		return false
+	}
+	return found
+}
+
+// dropExampleKeyFindings removes secret findings whose flagged line holds
+// only published example keys. Documentation pages quote those keys on
+// purpose. Any finding whose line cannot be read is kept.
+func dropExampleKeyFindings(src string, found []finding.Finding) []finding.Finding {
+	lines := map[string][]string{}
+	out := found[:0]
+	for _, f := range found {
+		if !isSecretScanFinding(f) || f.Location.StartLine < 1 || !filepath.IsLocal(f.Location.Path) {
+			out = append(out, f)
+			continue
+		}
+		ls, ok := lines[f.Location.Path]
+		if !ok {
+			data, err := os.ReadFile(filepath.Join(src, f.Location.Path))
+			if err == nil {
+				ls = strings.Split(string(data), "\n")
+			}
+			lines[f.Location.Path] = ls
+		}
+		if f.Location.StartLine <= len(ls) && isExampleKeyLine(ls[f.Location.StartLine-1]) {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// isSecretScanFinding limits the example-key rule to credential findings.
+func isSecretScanFinding(f finding.Finding) bool {
+	return strings.EqualFold(f.Tool, "gitleaks") || strings.Contains(strings.ToLower(f.RuleID), "secret")
+}

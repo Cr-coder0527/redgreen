@@ -81,6 +81,7 @@ func (r *Runner) Run(ctx context.Context, dir string) (*Result, error) {
 		res.Findings[i].Location.Path = normalizePath(res.Findings[i].Location.Path)
 	}
 	res.Findings = dropStateFindings(res.Findings)
+	res.Findings = dropExampleKeyFindings(src, res.Findings)
 	res.Findings = Dedup(res.Findings)
 	return res, nil
 }
