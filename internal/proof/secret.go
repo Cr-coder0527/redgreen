@@ -104,7 +104,7 @@ func (o secretOracle) Prove(ctx context.Context, dir string, f finding.Finding) 
 	region := regionSlice(lines, f.Location.StartLine, f.Location.EndLine)
 	ruleRe := secretRulePatterns[f.RuleID]
 	if region == nil {
-		if n := secretLine(lines, ruleRe); n > 0 {
+		if n := secretLine(lines, f.RuleID, ruleRe); n > 0 {
 			return movedSecret(res, path, f.Location.StartLine, n), nil
 		}
 		res.Verdict = VerdictRefuted
@@ -115,7 +115,7 @@ func (o secretOracle) Prove(ctx context.Context, dir string, f finding.Finding) 
 	var cands []secretCandidate
 	if ruleRe != nil {
 		for i, ln := range region {
-			for _, m := range ruleRe.FindAllString(ln, -1) {
+			for _, m := range shapeMatches(f.RuleID, ruleRe, ln) {
 				cands = append(cands, secretCandidate{value: m, line: f.Location.StartLine + i, floor: secretRuleEntropy, shaped: true})
 			}
 		}
@@ -129,7 +129,7 @@ func (o secretOracle) Prove(ctx context.Context, dir string, f finding.Finding) 
 					f.RuleID, path, f.Location.StartLine)
 				return res, nil
 			}
-			if n := secretLine(lines, ruleRe); n > 0 {
+			if n := secretLine(lines, f.RuleID, ruleRe); n > 0 {
 				return movedSecret(res, path, f.Location.StartLine, n), nil
 			}
 			res.Verdict = VerdictRefuted
@@ -198,17 +198,40 @@ func (o secretOracle) Prove(ctx context.Context, dir string, f finding.Finding) 
 	return res, nil
 }
 
+// shapeMatches returns the values on line that match the rule's shape.
+// The aws-secret-key shape is 40 base64-ish characters, which also covers
+// a git commit hash; a value made only of hex digits is a hash, not a key.
+func shapeMatches(rule string, re *regexp.Regexp, line string) []string {
+	var out []string
+	for _, m := range re.FindAllString(line, -1) {
+		if rule == "aws-secret-key" && isHex(m) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func isHex(s string) bool {
+	for _, r := range s {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+			return false
+		}
+	}
+	return s != ""
+}
+
 // secretLine returns the first line of the file holding a live value of
 // the rule's shape, or of any credential shape when the rule has none.
 // Scan line numbers go stale as soon as the file is edited, so a finding
 // is only refuted when this returns 0.
-func secretLine(lines []string, ruleRe *regexp.Regexp) int {
+func secretLine(lines []string, rule string, ruleRe *regexp.Regexp) int {
 	for i, ln := range lines {
 		var cands []secretCandidate
 		if ruleRe == nil {
 			cands = genericSecretCandidates([]string{ln}, i+1)
 		} else {
-			for _, m := range ruleRe.FindAllString(ln, -1) {
+			for _, m := range shapeMatches(rule, ruleRe, ln) {
 				cands = append(cands, secretCandidate{value: m, floor: secretRuleEntropy, shaped: true})
 			}
 		}
