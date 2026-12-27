@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
+	"github.com/Munawarhussain729/redgreen/internal/fingerprint"
 	"github.com/Munawarhussain729/redgreen/internal/scrub"
 )
 
@@ -53,11 +54,12 @@ type defaultConfiguration struct {
 }
 
 type result struct {
-	RuleID     string         `json:"ruleId,omitempty"`
-	Level      string         `json:"level,omitempty"`
-	Message    text           `json:"message"`
-	Locations  []location     `json:"locations,omitempty"`
-	Properties map[string]any `json:"properties,omitempty"`
+	RuleID              string            `json:"ruleId,omitempty"`
+	Level               string            `json:"level,omitempty"`
+	Message             text              `json:"message"`
+	Locations           []location        `json:"locations,omitempty"`
+	PartialFingerprints map[string]string `json:"partialFingerprints,omitempty"`
+	Properties          map[string]any    `json:"properties,omitempty"`
 }
 
 type text struct {
@@ -87,8 +89,9 @@ type snippet struct {
 	Text string `json:"text"`
 }
 
-// Parse reads a SARIF report and returns one finding per result.
-// Findings carry no ID; callers assign fingerprints after dedup.
+// Parse reads a SARIF report and returns one finding per result. Each
+// finding's ID is derived from its content (see fingerprint.IDs), so the
+// ids are the same whether or not the report carries partial fingerprints.
 func Parse(data []byte) ([]finding.Finding, error) {
 	var rep report
 	if err := json.Unmarshal(data, &rep); err != nil {
@@ -100,6 +103,10 @@ func Parse(data []byte) ([]finding.Finding, error) {
 		for _, res := range r.Results {
 			out = append(out, toFinding(r.Tool.Driver.Name, res, meta))
 		}
+	}
+	ids := fingerprint.IDs(out)
+	for i := range out {
+		out[i].ID = ids[i]
 	}
 	return out, nil
 }
@@ -269,15 +276,18 @@ func (r rule) level() string {
 // Write renders findings as one SARIF report with a run per tool.
 // The exact severity is kept in a properties.severity string so a
 // parse/write round trip loses nothing; level is set for viewers that
-// only understand SARIF levels.
+// only understand SARIF levels. Each result carries its fingerprint in
+// partialFingerprints, keyed by fingerprint.Version, so code-scanning
+// hosts can track the same issue across commits.
 func Write(findings []finding.Finding) ([]byte, error) {
 	rep := report{
 		Version: version,
 		Schema:  "https://json.schemastore.org/sarif-2.1.0.json",
 	}
+	ids := fingerprint.IDs(findings)
 	runIdx := map[string]int{}
 	ruleIdx := map[string]map[string]bool{}
-	for _, f := range findings {
+	for n, f := range findings {
 		i, ok := runIdx[f.Tool]
 		if !ok {
 			rep.Runs = append(rep.Runs, run{Tool: tool{Driver: driver{Name: f.Tool}}})
@@ -293,7 +303,9 @@ func Write(findings []finding.Finding) ([]byte, error) {
 			})
 			ruleIdx[f.Tool][f.RuleID] = true
 		}
-		rep.Runs[i].Results = append(rep.Runs[i].Results, fromFinding(f))
+		res := fromFinding(f)
+		res.PartialFingerprints = map[string]string{"redgreen/" + fingerprint.Version: ids[n]}
+		rep.Runs[i].Results = append(rep.Runs[i].Results, res)
 	}
 	data, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {

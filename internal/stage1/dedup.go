@@ -8,20 +8,14 @@ import (
 	"strings"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
+	"github.com/Munawarhussain729/redgreen/internal/fingerprint"
 )
 
-// Fingerprint returns a stable id for a finding. Same scanner, rule,
-// location and message always hash to the same id, so re-scans do not
-// mint new identities for known issues.
+// Fingerprint returns the id of a finding considered on its own. Ids are
+// occurrence-aware across a list (see fingerprint.IDs), so a list should be
+// given to fingerprint.IDs instead; this covers single-finding callers.
 func Fingerprint(f finding.Finding) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		f.Tool,
-		f.RuleID,
-		f.Location.Path,
-		strconv.Itoa(f.Location.StartLine),
-		f.Message,
-	}, "\x00")))
-	return hex.EncodeToString(sum[:16])
+	return fingerprint.IDs([]finding.Finding{f})[0]
 }
 
 // Dedup merges results that describe the same issue. Two findings are
@@ -47,8 +41,9 @@ func Dedup(fs []finding.Finding) []finding.Finding {
 		cur.Properties = mergeProps(cur.Properties, f.Properties,
 			strings.Join(append(toolsSeen(*cur), f.Tool), ","))
 	}
+	ids := fingerprint.IDs(out)
 	for i := range out {
-		out[i].ID = Fingerprint(out[i])
+		out[i].ID = ids[i]
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -67,7 +62,7 @@ func dedupKey(f finding.Finding) string {
 	msg := sha256.Sum256([]byte(f.Message))
 	return strings.Join([]string{
 		strings.ToLower(f.RuleID),
-		normalizePath(f.Location.Path),
+		fingerprint.NormalizePath(f.Location.Path),
 		strconv.Itoa(f.Location.StartLine),
 		hex.EncodeToString(msg[:8]),
 	}, "\x00")
@@ -76,9 +71,7 @@ func dedupKey(f finding.Finding) string {
 // normalizePath strips the path prefixes scanners disagree on so the
 // same file dedups across tools (/src/x, ./x and x are one location).
 func normalizePath(p string) string {
-	p = strings.TrimPrefix(p, "file://")
-	p = strings.TrimPrefix(p, "/src/")
-	return strings.TrimPrefix(p, "./")
+	return fingerprint.NormalizePath(p)
 }
 
 func toolsSeen(f finding.Finding) []string {

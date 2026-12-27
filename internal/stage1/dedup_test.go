@@ -22,10 +22,10 @@ func TestFingerprint(t *testing.T) {
 		equal bool
 	}{
 		{"same", func(*finding.Finding) {}, true},
-		{"different tool", func(f *finding.Finding) { f.Tool = "x" }, false},
+		{"different tool", func(f *finding.Finding) { f.Tool = "x" }, true},
 		{"different rule", func(f *finding.Finding) { f.RuleID = "x" }, false},
 		{"different path", func(f *finding.Finding) { f.Location.Path = "x" }, false},
-		{"different line", func(f *finding.Finding) { f.Location.StartLine = 4 }, false},
+		{"different line", func(f *finding.Finding) { f.Location.StartLine = 4 }, true},
 		{"different message", func(f *finding.Finding) { f.Message = "x" }, false},
 		{"severity ignored", func(f *finding.Finding) { f.Severity = finding.SeverityCritical }, true},
 	}
