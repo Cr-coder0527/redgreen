@@ -181,16 +181,19 @@ func (o depOracle) Prove(ctx context.Context, dir string, f finding.Finding) (Re
 			res.Evidence = fmt.Sprintf("fixed version %q is not comparable", meta.fixed)
 			return res, nil
 		}
-		if cmpVersionStrings(pinned, meta.fixed) >= 0 {
+		// the pin is judged against the fix on its own release line when
+		// the advisory names one; the installed line's fix is only the fallback
+		fixed := fixedForVersion(pinned, meta.fixed, fixes)
+		if cmpVersionStrings(pinned, fixed) >= 0 {
 			res.Verdict = VerdictRefuted
 			res.Evidence = fmt.Sprintf("%s pins %s at %s, at or above fixed %s",
-				path, meta.pkg, pinned, meta.fixed)
+				path, meta.pkg, pinned, fixed)
 			return res, nil
 		}
 		res.Verdict = VerdictConfirmed
 		res.Evidence = fmt.Sprintf("%s still pins %s at %s, below fixed %s",
-			path, meta.pkg, pinned, meta.fixed)
-		res.Reproducer = depReproducer(path, meta.pkg, pinned, meta.fixed, fixes)
+			path, meta.pkg, pinned, fixed)
+		res.Reproducer = depReproducer(path, meta.pkg, pinned, fixed, fixes)
 		return res, nil
 	}
 
@@ -459,8 +462,16 @@ func manifestVersion(data []byte, base, pkg string) (string, bool, bool) {
 	case "requirements.txt":
 		return requirementsVersion(strings.Split(string(data), "\n"), pkg)
 	case "package.json":
-		v, ok := packageJSONVersion(data, pkg)
-		return v, ok, ok
+		raw, ok := packageJSONVersion(data, pkg)
+		if !ok {
+			return "", false, false
+		}
+		spec := strings.TrimSpace(raw)
+		if !exactSpec.MatchString(spec) {
+			// a range such as "^4.17.0" names no version: present, not pinned
+			return "", false, true
+		}
+		return strings.TrimPrefix(spec, "="), true, true
 	case "package-lock.json":
 		v, ok := packageLockVersion(data, pkg)
 		return v, ok, ok
@@ -602,13 +613,12 @@ func normalizePkgName(s string) string {
 	return pkgNameNormalize.Replace(strings.ToLower(s))
 }
 
-// specVersion strips range operators a manifest may carry ("^1.2.3",
-// "~1.2", ">= 2.0") down to the version digits.
-func specVersion(s string) string {
-	s = strings.TrimLeft(strings.TrimSpace(s), "^~>=< ")
-	return s
-}
+// exactSpec matches a package.json version that names exactly one version:
+// "1.2.3", "=1.2.3", "v1.2.3", "1.2.3-beta.1". Range operators, wildcards and
+// unions ("^1.2.3", "~1.2", ">=2", "1.x", "1 || 2") are not exact.
+var exactSpec = regexp.MustCompile(`^=?v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]*)?$`)
 
+// packageJSONVersion returns the raw version spec the manifest gives pkg.
 func packageJSONVersion(data []byte, pkg string) (string, bool) {
 	var doc struct {
 		Dependencies    map[string]string `json:"dependencies"`
@@ -618,10 +628,10 @@ func packageJSONVersion(data []byte, pkg string) (string, bool) {
 		return "", false
 	}
 	if v, ok := doc.Dependencies[pkg]; ok {
-		return specVersion(v), true
+		return v, true
 	}
 	if v, ok := doc.DevDependencies[pkg]; ok {
-		return specVersion(v), true
+		return v, true
 	}
 	return "", false
 }
@@ -701,7 +711,9 @@ func parseVersion(s string) ([]int, bool) {
 }
 
 // cmpVersionStrings compares versions component-wise; each component is
-// its leading digits first, then any letter tail ("1.0.2t" < "1.0.2u").
+// its leading digits first, then any tail: a letter tail orders the way
+// it reads ("1.0.2t" < "1.0.2u"), and a "-" pre-release tail sorts below
+// the bare component ("1.2.3-beta" < "1.2.3").
 // Missing trailing components compare as zero and unparseable input
 // compares low, so it never looks fixed.
 func cmpVersionStrings(a, b string) int {
@@ -741,6 +753,13 @@ func cmpComponent(a, b string) int {
 			return -1
 		}
 		return 1
+	}
+	// a pre-release ("-beta") sorts below the bare release it precedes
+	if at == "" && strings.HasPrefix(bt, "-") {
+		return 1
+	}
+	if bt == "" && strings.HasPrefix(at, "-") {
+		return -1
 	}
 	switch {
 	case at < bt:

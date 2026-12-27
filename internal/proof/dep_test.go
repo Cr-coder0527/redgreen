@@ -329,6 +329,10 @@ func TestCmpVersions(t *testing.T) {
 		{"v0.3.7", "0.3.8", -1},
 		{"1.2", "1.2.0", 0},
 		{"1.0.2u", "1.0.2t", 1},
+		{"1.2.3-beta", "1.2.3", -1},
+		{"1.2.3-rc.1", "1.2.3", -1},
+		{"1.2.3-beta.1", "1.2.3-beta", 1},
+		{"1.2.3", "1.2.3-beta", 1},
 	} {
 		if got := cmpVersionStrings(tt.a, tt.b); got != tt.want {
 			t.Errorf("cmpVersionStrings(%q, %q) = %d, want %d", tt.a, tt.b, got, tt.want)
@@ -350,5 +354,86 @@ func TestPrevVersion(t *testing.T) {
 		if ok != tt.ok || got != tt.want {
 			t.Errorf("prevVersion(%q) = %q,%t want %q,%t", tt.in, got, ok, tt.want, tt.ok)
 		}
+	}
+}
+
+// A single pinned version is judged against the fix for its own release
+// line, not the one picked for the installed version.
+func TestDepPinOnAnotherReleaseLine(t *testing.T) {
+	const msg = "Package: a\nInstalled Version: 1.2.3\nFixed Version: 1.2.5, 2.0.1"
+	for _, tt := range []struct {
+		name    string
+		content string
+		verdict Verdict
+	}{
+		{"second line still vulnerable", "a==2.0.0", VerdictConfirmed},
+		{"second line at its fix", "a==2.0.1", VerdictRefuted},
+		{"installed line at its fix", "a==1.2.5", VerdictRefuted},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeSource(t, dir, "requirements.txt", tt.content)
+			res, err := depOracle{}.Prove(context.Background(), dir, depFinding("trivy", "requirements.txt", msg))
+			if err != nil {
+				t.Fatalf("Prove: %v", err)
+			}
+			if res.Verdict != tt.verdict {
+				t.Fatalf("verdict = %s, want %s (evidence: %s)", res.Verdict, tt.verdict, res.Evidence)
+			}
+		})
+	}
+}
+
+// A pre-release sorts below its release, so 1.2.3-beta is still short of
+// a 1.2.3 fix.
+func TestDepPrereleaseBelowFix(t *testing.T) {
+	for _, tt := range []struct {
+		name, path, content, msg string
+		verdict                  Verdict
+	}{
+		{"requirements pre-release", "requirements.txt", "a==1.2.3-beta\n",
+			"Package: a\nInstalled Version: 1.2.2\nFixed Version: 1.2.3", VerdictConfirmed},
+		{"lock pre-release", "package-lock.json", `{"packages": {"node_modules/a": {"version": "4.17.21-rc.1"}}}`,
+			"Package: a\nInstalled Version: 4.17.20\nFixed Version: 4.17.21", VerdictConfirmed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeSource(t, dir, tt.path, tt.content)
+			res, err := depOracle{}.Prove(context.Background(), dir, depFinding("trivy", tt.path, tt.msg))
+			if err != nil {
+				t.Fatalf("Prove: %v", err)
+			}
+			if res.Verdict != tt.verdict {
+				t.Fatalf("verdict = %s, want %s (evidence: %s)", res.Verdict, tt.verdict, res.Evidence)
+			}
+		})
+	}
+}
+
+// package.json ranges do not pin a version, so they cannot be confirmed.
+func TestDepPackageJSONRangeInconclusive(t *testing.T) {
+	const msg = "Package: lodash\nInstalled Version: 4.17.20\nFixed Version: 4.17.21"
+	for _, tt := range []struct {
+		spec    string
+		verdict Verdict
+	}{
+		{"^4.17.0", VerdictInconclusive},
+		{"~4.17.20", VerdictInconclusive},
+		{">=4.17.20", VerdictInconclusive},
+		{"4.x", VerdictInconclusive},
+		{"4.17.20", VerdictConfirmed},
+		{"=4.17.20", VerdictConfirmed},
+	} {
+		t.Run(tt.spec, func(t *testing.T) {
+			dir := t.TempDir()
+			writeSource(t, dir, "package.json", `{"dependencies": {"lodash": "`+tt.spec+`"}}`)
+			res, err := depOracle{}.Prove(context.Background(), dir, depFinding("trivy", "package.json", msg))
+			if err != nil {
+				t.Fatalf("Prove: %v", err)
+			}
+			if res.Verdict != tt.verdict {
+				t.Fatalf("verdict = %s, want %s (evidence: %s)", res.Verdict, tt.verdict, res.Evidence)
+			}
+		})
 	}
 }
