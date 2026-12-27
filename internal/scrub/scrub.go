@@ -35,7 +35,7 @@ var (
 		`npm_[0-9A-Za-z]{20,}`,
 		`eyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{8,}`,
 	}, "|") + `)\b`)
-	webhook    = regexp.MustCompile(`(hooks\.slack\.com/services/)[0-9A-Za-z/]{20,}`)
+	webhook    = regexp.MustCompile(`((?:^|[^A-Za-z0-9.-])hooks\.slack\.com/services/)[0-9A-Za-z/]{20,}`)
 	privateKey = regexp.MustCompile(`-----BEGIN [0-9A-Z ]*PRIVATE KEY-----`)
 	urlCred    = regexp.MustCompile(`(\b[a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s@]+:)([^@\s/]+)(@)`)
 	// assigned matches a value given to a secret-sounding name, quoted or
