@@ -17,15 +17,18 @@ type Response struct {
 
 // Observation is everything the probe measured for one replayed write.
 type Observation struct {
-	Ready  bool     `json:"ready"`
-	Error  string   `json:"error,omitempty"` // the sandbox itself failed
-	Before Response `json:"before"`          // read-back before the write
-	Write  Response `json:"write"`
-	After  Response `json:"after"` // read-back after the write
+	Ready   bool     `json:"ready"`
+	Error   string   `json:"error,omitempty"` // the sandbox itself failed
+	Before  Response `json:"before"`          // read-back before the write
+	Control Response `json:"control"`         // second read-back, no write in between
+	Write   Response `json:"write"`
+	After   Response `json:"after"` // read-back after the write
 }
 
 // Judge turns an observation into a verdict. Only an accepted write whose
-// read-back changes is confirmed. A 2xx alone is not proof, because the
+// read-back changes is confirmed, and only when a control read with no write
+// in between matches the first read-back, so the resource is shown to be
+// stable on its own. A 2xx alone is not proof, because the
 // status says nothing about whether data moved. A rejected request is also
 // not proof of safety: it says the route refused this request, nothing more.
 func Judge(o Observation) (proof.Verdict, string) {
@@ -36,6 +39,10 @@ func Judge(o Observation) (proof.Verdict, string) {
 		return proof.VerdictInconclusive, "the app did not answer on port 3000 within the wait; nothing was replayed"
 	case o.Before.Error != "" || o.After.Error != "":
 		return proof.VerdictInconclusive, "read-back request failed; the write cannot be checked"
+	case o.Control.Error != "":
+		return proof.VerdictInconclusive, "control read failed; the read-back cannot be trusted"
+	case o.Control.Status != o.Before.Status || o.Control.Body != o.Before.Body:
+		return proof.VerdictInconclusive, "read-back changed between two reads with no write, so the change cannot be attributed to the write"
 	case o.Write.Error != "":
 		return proof.VerdictInconclusive, "write request failed: " + o.Write.Error
 	case o.Write.Status < 200 || o.Write.Status > 299:
