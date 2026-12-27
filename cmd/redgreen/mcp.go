@@ -78,8 +78,12 @@ func mcpTools(allowTriage, allowVerify bool) []mcp.Tool {
 	if allowVerify {
 		tools = append(tools, mcp.Tool{
 			Name:        "redgreen_verify",
-			Description: "run the shell scripts in the project's .redgreen/tests/: green means fixed, red means still there",
+			Description: "run the shell scripts in the project's .redgreen/tests/: green means fixed, red means still there; red lists the tests still failing with file and evidence",
 			Run:         toolVerify,
+		}, mcp.Tool{
+			Name:        "redgreen_check",
+			Description: "scan, prove and run the saved tests, then judge against .redgreen-baseline.json; pass=false lists new findings and still-red tests (file, line, verdict, evidence); done when pass is true",
+			Run:         toolCheck,
 		})
 	}
 	if allowTriage {
@@ -118,6 +122,14 @@ func toolLock(ctx context.Context, dir string, _ json.RawMessage) (mcp.Result, e
 
 func toolVerify(ctx context.Context, dir string, _ json.RawMessage) (mcp.Result, error) {
 	s, err := lockDir(ctx, dir, true)
+	if err != nil {
+		return mcp.Result{}, err
+	}
+	return mcp.Result{Text: s.text(), Structured: s}, nil
+}
+
+func toolCheck(ctx context.Context, dir string, _ json.RawMessage) (mcp.Result, error) {
+	s, err := checkDir(ctx, dir, true)
 	if err != nil {
 		return mcp.Result{}, err
 	}
