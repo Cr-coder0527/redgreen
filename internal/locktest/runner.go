@@ -74,13 +74,20 @@ func shellExecutor(ctx context.Context, dir string, argv []string) (int, string,
 	if len(argv) == 0 {
 		return 0, "", fmt.Errorf("empty test command")
 	}
+	// The script gets an empty HOME, so the user's git, docker and ssh
+	// configuration and credentials are not on its path.
+	home, err := os.MkdirTemp("", "redgreen-home-")
+	if err != nil {
+		return 0, "", fmt.Errorf("create test home: %w", err)
+	}
+	defer os.RemoveAll(home)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = testEnv()
+	cmd.Env = testEnv(home)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	err := cmd.Run()
+	err = cmd.Run()
 	if err == nil {
 		return 0, out.String(), nil
 	}
@@ -91,11 +98,12 @@ func shellExecutor(ctx context.Context, dir string, argv []string) (int, string,
 	return 0, out.String(), err
 }
 
-// testEnv is all a saved test gets. The scripts come from the repository, so
-// tokens in the caller's environment must not reach them.
-func testEnv() []string {
-	env := []string{}
-	for _, k := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"} {
+// testEnv is all a saved test gets: an empty HOME and a few variables. The
+// scripts come from the repository, so tokens in the caller's environment must
+// not reach them.
+func testEnv(home string) []string {
+	env := []string{"HOME=" + home}
+	for _, k := range []string{"PATH", "TMPDIR", "LANG", "LC_ALL"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
@@ -326,6 +334,11 @@ func (r *Runner) Verify(ctx context.Context, dir string) (*Report, error) {
 		}
 		if filepath.Ext(states[i].Path) != ".sh" {
 			return nil, fmt.Errorf("test path %q is not a .sh script", states[i].Path)
+		}
+		// sh follows a symlink to any file on the machine, so only a regular
+		// file in the tests directory may run. A missing file stays a red test.
+		if fi, err := os.Lstat(filepath.Join(dir, states[i].Path)); err == nil && !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("test %s is not a regular file", states[i].Path)
 		}
 		states[i].RunCmd = []string{"sh", states[i].Path}
 		code, _, err := r.exec(ctx, dir, states[i].RunCmd)
