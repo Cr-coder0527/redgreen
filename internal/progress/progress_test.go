@@ -48,3 +48,22 @@ func TestStepReportsStartHeartbeatAndEnd(t *testing.T) {
 func TestSilentWithoutWriter(t *testing.T) {
 	Start(context.Background(), "x")("done")
 }
+
+// Steps run side by side in the scanner, so writes from several goroutines
+// reach the same writer. Each line must arrive whole and none may be lost.
+func TestConcurrentStepsWriteWholeLines(t *testing.T) {
+	var sb strings.Builder
+	ctx := With(context.Background(), &sb)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			Start(ctx, "scan: step")("done")
+		}()
+	}
+	wg.Wait()
+	if n := strings.Count(sb.String(), "scan: step done ("); n != 16 {
+		t.Fatalf("got %d finished lines, want 16:\n%s", n, sb.String())
+	}
+}
