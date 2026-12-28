@@ -271,6 +271,12 @@ will vary with project size and network speed.
   any command stored in `status.json`; the scripts themselves still come from the project,
   so read them before running on code you do not trust. It exits non-zero while any test is
   red or cannot run, so it can gate CI.
+- Scanner ignore and suppression files in the scanned project do not apply. gitleaks, osv-scanner
+  and checkov run with redgreen's own configs, so `.gitleaks.toml`, `.gitleaksignore`, inline
+  `gitleaks:allow`, `osv-scanner.toml` and `.checkov.yaml` cannot hide a finding. Trivy's and
+  opengrep's ignore files were not honoured in testing either, so do not rely on them. To accept
+  a finding, use the redgreen baseline (`redgreen baseline`).
+  A committed secret under `.redgreen/` is still reported.
 - Secret values are not written under `.redgreen/`: findings, proofs, triage state, reports
   and generated tests hold a `<redacted>` placeholder in place of a detected value. State
   written by 0.5.1 may still hold one, so delete `.redgreen/` and run `scan`, `prove` and
