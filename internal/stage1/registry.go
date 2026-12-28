@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -73,15 +74,45 @@ func fetchRegistryRules(ctx context.Context) ([]byte, error) {
 	return data, nil
 }
 
-// checkRegistryBundle accepts only what looks like a rules bundle, as YAML or
-// as the JSON form the registry may serve (JSON is valid YAML). Error pages
-// and other text must not be pinned, or they would break scans for a week.
+// checkRegistryBundle accepts only a non-empty rules bundle, as YAML or as the
+// JSON form the registry may serve (JSON is valid YAML). Error pages, other
+// text and an empty ruleset must not be pinned: each would break scans for a
+// week or silently drop every registry rule.
 func checkRegistryBundle(data []byte) error {
 	body := bytes.TrimSpace(data)
-	if bytes.HasPrefix(body, []byte("rules:")) || bytes.HasPrefix(body, []byte(`{"rules":`)) {
+	if bytes.HasPrefix(body, []byte(`{`)) {
+		var doc struct {
+			Rules []json.RawMessage `json:"rules"`
+		}
+		if json.Unmarshal(body, &doc) == nil && len(doc.Rules) > 0 {
+			return nil
+		}
+		return errors.New("registry did not return a rules bundle with rules")
+	}
+	if yamlRulesPresent(body) {
 		return nil
 	}
-	return errors.New("registry did not return a rules bundle")
+	return errors.New("registry did not return a rules bundle with rules")
+}
+
+// yamlRulesPresent reports whether a block-style "rules:" key is followed by
+// at least one list item. An inline list such as "rules: []" never counts.
+func yamlRulesPresent(body []byte) bool {
+	lines := strings.Split(string(body), "\n")
+	for i, line := range lines {
+		if strings.TrimRight(line, " \t\r") != "rules:" {
+			continue
+		}
+		for _, next := range lines[i+1:] {
+			trimmed := strings.TrimLeft(next, " \t")
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			return strings.HasPrefix(trimmed, "- ") || trimmed == "-"
+		}
+		return false
+	}
+	return false
 }
 
 // pinRegistryRules returns the path and digest of the ruleset to scan with.
@@ -90,10 +121,14 @@ func checkRegistryBundle(data []byte) error {
 // only a missing pin is an error.
 func pinRegistryRules(ctx context.Context, dir string, now time.Time, fetch registryFetch) (string, string, error) {
 	pin, pinned := readRegistryPin(dir)
-	if pinned && now.Sub(pin.Fetched) < registryMaxAge {
+	// a fetch time in the future cannot be trusted, so it counts as expired
+	if age := now.Sub(pin.Fetched); pinned && age >= 0 && age < registryMaxAge {
 		return filepath.Join(dir, pin.Digest+".yaml"), pin.Digest, nil
 	}
 	data, err := fetch(ctx)
+	if err == nil {
+		err = checkRegistryBundle(data)
+	}
 	if err != nil {
 		if pinned {
 			return filepath.Join(dir, pin.Digest+".yaml"), pin.Digest, nil

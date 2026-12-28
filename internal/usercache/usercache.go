@@ -9,9 +9,9 @@ import (
 )
 
 // Root returns redgreen's user cache directory: REDGREEN_CACHE_DIR if set,
-// else the OS cache directory under redgreen/, else fallback. It is an error
-// when none of those is available.
-func Root(fallback string) (string, error) {
+// else the OS cache directory under redgreen/. It is an error when neither is
+// available; there is no fallback into a scanned project.
+func Root() (string, error) {
 	if dir := os.Getenv("REDGREEN_CACHE_DIR"); dir != "" {
 		return dir, nil
 	}
@@ -19,8 +19,5 @@ func Root(fallback string) (string, error) {
 	if err == nil && base != "" {
 		return filepath.Join(base, "redgreen"), nil
 	}
-	if fallback != "" {
-		return fallback, nil
-	}
-	return "", errors.New("no cache directory")
+	return "", errors.New("no user cache directory: set REDGREEN_CACHE_DIR")
 }

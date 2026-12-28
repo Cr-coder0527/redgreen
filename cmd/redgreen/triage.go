@@ -256,7 +256,7 @@ func (w *quotaWatch) Run(ctx context.Context, req adapter.Request) (adapter.Resp
 // from the scanned project, where a committed file could dismiss a finding.
 // Without a user cache directory, verdicts are simply not reused.
 func verdictCache() *triage.VerdictCache {
-	root, err := usercache.Root("")
+	root, err := usercache.Root()
 	if err != nil {
 		return nil
 	}

@@ -121,6 +121,81 @@ func TestRegistryPinRejectsTamperedFile(t *testing.T) {
 	}
 }
 
+// A bundle with no rules would silently drop every registry rule, so it is
+// refused whatever its syntax.
+func TestRegistryRejectsEmptyRuleset(t *testing.T) {
+	for _, body := range []string{"rules: []\n", "rules:\n", "rules:\n# none yet\n", `{"rules":[]}`} {
+		if err := checkRegistryBundle([]byte(body)); err == nil {
+			t.Errorf("accepted an empty ruleset %q", body)
+		}
+	}
+}
+
+// An empty registry answer must never replace a good pin, even after the pin
+// has expired.
+func TestRegistryNeverReplacesPinWithEmptyRuleset(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	ok := &countingFetch{body: bundleV1}
+	_, want, err := pinRegistryRules(context.Background(), dir, now, ok.fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	empty := &countingFetch{body: "rules: []\n"}
+	path, got, err := pinRegistryRules(context.Background(), dir, now.Add(registryMaxAge+time.Hour), empty.fetch)
+	if err != nil {
+		t.Fatalf("empty answer with a pin present: %v", err)
+	}
+	if got != want {
+		t.Fatalf("empty answer replaced the pin: digest %s, want %s", got, want)
+	}
+	if body, err := os.ReadFile(path); err != nil || string(body) != bundleV1 {
+		t.Fatalf("pinned file changed: %q, %v", body, err)
+	}
+}
+
+// A fetch time in the future cannot be trusted, so the pin counts as expired.
+func TestRegistryFutureTimestampIsExpired(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	ok := &countingFetch{body: bundleV1}
+	if _, _, err := pinRegistryRules(context.Background(), dir, now.Add(2*time.Hour), ok.fetch); err != nil {
+		t.Fatal(err)
+	}
+
+	f := &countingFetch{body: bundleV2}
+	_, d2, err := pinRegistryRules(context.Background(), dir, now, f.fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.calls != 1 {
+		t.Fatalf("pin fetched in the future was trusted (calls=%d)", f.calls)
+	}
+	if d2 == "" {
+		t.Fatal("no digest returned")
+	}
+}
+
+// Without REDGREEN_CACHE_DIR or an OS cache directory, the ruleset and the
+// trivy database are not stored inside the scanned project.
+func TestNoUserCacheNeverFallsBackToProject(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", "")
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	project := t.TempDir()
+	r := NewRunner(&fakeDocker{}, NewCache(project))
+	if _, _, err := r.pinRegistry(context.Background()); err == nil {
+		t.Fatal("pinned a registry ruleset without a user cache")
+	}
+	if _, err := r.trivyDBDir(); err == nil {
+		t.Fatal("resolved a trivy cache without a user cache")
+	}
+	if _, err := os.Stat(filepath.Join(project, ".redgreen")); err == nil {
+		t.Fatal("state written inside the scanned project")
+	}
+}
+
 func TestRegistryRejectsNonBundleBodies(t *testing.T) {
 	for _, body := range []string{"<!doctype html><title>Redirecting</title>", "", "not: rules\n", `{"errors":[]}`} {
 		if err := checkRegistryBundle([]byte(body)); err == nil {

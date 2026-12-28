@@ -298,14 +298,10 @@ func (r *Runner) trivyDBDir() (string, error) {
 	return filepath.Join(root, "trivy-db"), nil
 }
 
-// cacheRoot is redgreen's user cache, or the project's own cache directory
-// when no user cache exists.
+// cacheRoot is redgreen's user cache. It never falls back to the scanned
+// project, which the scanners read and an attacker may control.
 func (r *Runner) cacheRoot() (string, error) {
-	fallback := ""
-	if r.cache != nil {
-		fallback = r.cache.dir
-	}
-	return usercache.Root(fallback)
+	return usercache.Root()
 }
 
 // pinRegistry returns the pinned opengrep registry ruleset and its digest.
