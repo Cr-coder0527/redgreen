@@ -10,6 +10,10 @@ ver_file="$file"
 if [ "$(basename -- "$file")" = "go.sum" ] && [ -f "$(dirname -- "$file")/go.mod" ]; then
   ver_file="$(dirname -- "$file")/go.mod"
 fi
+if [ ! -f "$ver_file" ]; then
+  echo "$ver_file not found; the pin cannot be checked" >&2
+  exit 1
+fi
 ver=$(awk -v pkg="$pkg" -v file="$ver_file" '
 function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
 function lower(s) { return tolower(s) }
@@ -20,6 +24,23 @@ function ver(s, t) {
   if (match(t, /[0-9]+(\.[0-9]+)*[0-9A-Za-z.\-+]*/)) return substr(t, RSTART, RLENGTH)
   return ""
 }
+function ispre(t) { return (t ~ /^-/ || t ~ /^(a|b|c|rc|alpha|beta|pre|preview|dev)[0-9]/) }
+function natcmp(a, b,   x, y, dx, dy, xn, yn) {
+  while (a != "" && b != "") {
+    if (a ~ /^[0-9]/) match(a, /^[0-9]+/); else match(a, /^[^0-9]+/);
+    x = substr(a, 1, RLENGTH); a = substr(a, RLENGTH + 1);
+    if (b ~ /^[0-9]/) match(b, /^[0-9]+/); else match(b, /^[^0-9]+/);
+    y = substr(b, 1, RLENGTH); b = substr(b, RLENGTH + 1);
+    dx = (x ~ /^[0-9]/); dy = (y ~ /^[0-9]/);
+    if (dx && dy) {
+      xn = x; sub(/^0+/, "", xn); yn = y; sub(/^0+/, "", yn);
+      if (length(xn) != length(yn)) return (length(xn) < length(yn)) ? -1 : 1;
+      if (xn != yn) return (xn < yn) ? -1 : 1;
+    } else if (x != y) return (x < y) ? -1 : 1;
+  }
+  if (a == "" && b == "") return 0;
+  return (a == "") ? -1 : 1;
+}
 function comp(x, y,   xn, yn, xt, yt) {
   xn = x + 0; yn = y + 0;
   if (xn < yn) return -1;
@@ -27,9 +48,9 @@ function comp(x, y,   xn, yn, xt, yt) {
   xt = x; sub(/^[0-9]*/, "", xt);
   yt = y; sub(/^[0-9]*/, "", yt);
   if (xt == yt) return 0;
-  if (xt == "" && substr(yt, 1, 1) == "-") return 1;
-  if (yt == "" && substr(xt, 1, 1) == "-") return -1;
-  return (xt < yt) ? -1 : 1;
+  if (xt == "") return ispre(yt) ? 1 : -1;
+  if (yt == "") return ispre(xt) ? -1 : 1;
+  return natcmp(xt, yt);
 }
 function cmp(a, b,   ai, bi, n, i, r) {
   n = split(a, ai, "."); split(b, bi, ".");
@@ -57,7 +78,28 @@ base == "requirements.txt" {
   print (v == "" ? "0" : v)
   exit
 }
-base == "go.mod" || base == "go.sum" {
+base == "go.mod" {
+  line = $0
+  sub(/\/\/.*$/, "", line)
+  sub(/^[ \t]+/, "", line)
+  n = split(line, f, /[ \t]+/)
+  if (n == 0) next
+  k = (f[1] == "require" || f[1] == "replace") ? 2 : 1
+  if (f[1] == "exclude" || f[1] == "retract" || f[1] == "module" || f[1] == "go" || f[1] == "toolchain") next
+  if (f[k] != pkg && substr(f[k], length(f[k]) - length(pkg)) != "/" pkg) next
+  arrow = 0
+  for (i = k; i <= n; i++) if (f[i] == "=>") { arrow = i; break }
+  if (arrow == 0) {
+    if (n > k && f[k + 1] ~ /^v?[0-9]/) req = f[k + 1]
+    next
+  }
+  lv = ""; rv = ""
+  if (arrow > k + 1 && f[k + 1] ~ /^v?[0-9]/) lv = f[k + 1]
+  if (arrow + 2 <= n && f[arrow + 2] ~ /^v?[0-9]/) rv = f[arrow + 2]
+  nrep++; rl[nrep] = lv; rr[nrep] = rv
+  next
+}
+base == "go.sum" {
   n = split($0, f, /[ \t]+/)
   for (i = 1; i <= n; i++) {
     if (f[i] != pkg && substr(f[i], length(f[i]) - length(pkg)) != "/" pkg) continue
@@ -66,7 +108,6 @@ base == "go.mod" || base == "go.sum" {
       sub(/\/go\.mod$/, "", v)
       if (v ~ /^v?[0-9]/) {
         vv = ver(v)
-        if (vv != "" && base == "go.mod") { best = vv; exit }
         if (vv != "" && (best == "" || cmp(vv, best) > 0)) best = vv
       }
     }
@@ -93,13 +134,14 @@ base == "Pipfile.lock" {
 base == "package.json" {
   # a manifest may hold many pairs on one line, so look at each of them
   rest = $0
-  while (match(rest, /"[^"]+"[ \t]*:[ \t]*"[^"]*"/)) {
+  while (match(rest, /"[^"]+"[ \t]*:[ \t]*(\{|"[^"]*")/)) {
     pair = substr(rest, RSTART, RLENGTH)
     rest = substr(rest, RSTART + RLENGTH)
     name = pair
     sub(/^"/, "", name)
     sub(/".*$/, "", name)
-    if (name != pkg) continue
+    if (pair ~ /\{$/) { indeps = (name == "dependencies" || name == "devDependencies"); continue }
+    if (!indeps || name != pkg) continue
     val = pair
     sub(/^"[^"]+"[ \t]*:[ \t]*"/, "", val)
     sub(/"$/, "", val)
@@ -111,13 +153,41 @@ base == "package.json" {
   }
   next
 }
-END { if (best != "") print best }
+END {
+  if (base == "go.mod") {
+    for (r = 1; r <= nrep; r++) {
+      if (rl[r] != "" && rl[r] != req) continue
+      if (rr[r] != "") print ver(rr[r])
+      exit
+    }
+    if (req != "") print ver(req)
+    exit
+  }
+  if (best != "") print best
+}
 ' "$ver_file" || true)
 if [ -z "$ver" ]; then
   echo fixed
   exit 0
 fi
 awk -v v="$ver" -v lo="$lo" -v hi="$hi" -v fixed="$fixed" '
+function ispre(t) { return (t ~ /^-/ || t ~ /^(a|b|c|rc|alpha|beta|pre|preview|dev)[0-9]/) }
+function natcmp(a, b,   x, y, dx, dy, xn, yn) {
+  while (a != "" && b != "") {
+    if (a ~ /^[0-9]/) match(a, /^[0-9]+/); else match(a, /^[^0-9]+/);
+    x = substr(a, 1, RLENGTH); a = substr(a, RLENGTH + 1);
+    if (b ~ /^[0-9]/) match(b, /^[0-9]+/); else match(b, /^[^0-9]+/);
+    y = substr(b, 1, RLENGTH); b = substr(b, RLENGTH + 1);
+    dx = (x ~ /^[0-9]/); dy = (y ~ /^[0-9]/);
+    if (dx && dy) {
+      xn = x; sub(/^0+/, "", xn); yn = y; sub(/^0+/, "", yn);
+      if (length(xn) != length(yn)) return (length(xn) < length(yn)) ? -1 : 1;
+      if (xn != yn) return (xn < yn) ? -1 : 1;
+    } else if (x != y) return (x < y) ? -1 : 1;
+  }
+  if (a == "" && b == "") return 0;
+  return (a == "") ? -1 : 1;
+}
 function comp(x, y,   xn, yn, xt, yt) {
   xn = x + 0; yn = y + 0;
   if (xn < yn) return -1;
@@ -125,9 +195,9 @@ function comp(x, y,   xn, yn, xt, yt) {
   xt = x; sub(/^[0-9]*/, "", xt);
   yt = y; sub(/^[0-9]*/, "", yt);
   if (xt == yt) return 0;
-  if (xt == "" && substr(yt, 1, 1) == "-") return 1;
-  if (yt == "" && substr(xt, 1, 1) == "-") return -1;
-  return (xt < yt) ? -1 : 1;
+  if (xt == "") return ispre(yt) ? 1 : -1;
+  if (yt == "") return ispre(xt) ? -1 : 1;
+  return natcmp(xt, yt);
 }
 function cmp(a, b,   ai, bi, n, i, r) {
   n = split(a, ai, "."); split(b, bi, ".");

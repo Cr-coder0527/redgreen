@@ -98,8 +98,9 @@ func (o depOracle) Prove(ctx context.Context, dir string, f finding.Finding) (Re
 	data, err := readFile(dir, path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		res.Verdict = VerdictRefuted
-		res.Evidence = fmt.Sprintf("%s no longer exists", path)
+		// a moved manifest is not a fixed one: the pin may still be there
+		res.Verdict = VerdictInconclusive
+		res.Evidence = fmt.Sprintf("%s not found; the pin cannot be checked", path)
 		return res, nil
 	case err != nil:
 		res.Verdict = VerdictInconclusive
@@ -386,6 +387,7 @@ func packageLockVersions(data []byte, pkg string) []string {
 		Packages map[string]struct {
 			Version string `json:"version"`
 		} `json:"packages"`
+		Dependencies map[string]lockV1Dep `json:"dependencies"`
 	}
 	var out []string
 	if err := json.Unmarshal(data, &doc); err == nil {
@@ -394,6 +396,9 @@ func packageLockVersions(data []byte, pkg string) []string {
 				out = append(out, e.Version)
 			}
 		}
+		if len(doc.Packages) == 0 {
+			out = append(out, lockV1Copies(doc.Dependencies, pkg)...)
+		}
 	}
 	if len(out) == 0 {
 		if v, ok := packageLockVersion(data, pkg); ok {
@@ -401,6 +406,24 @@ func packageLockVersions(data []byte, pkg string) []string {
 		}
 	}
 	slices.SortFunc(out, cmpVersionStrings)
+	return out
+}
+
+// lockV1Dep is one entry of a lockfile v1 "dependencies" map; v1 nests the
+// dependencies of each entry under it.
+type lockV1Dep struct {
+	Version      string               `json:"version"`
+	Dependencies map[string]lockV1Dep `json:"dependencies"`
+}
+
+func lockV1Copies(deps map[string]lockV1Dep, pkg string) []string {
+	var out []string
+	for name, d := range deps {
+		if name == pkg && d.Version != "" {
+			out = append(out, d.Version)
+		}
+		out = append(out, lockV1Copies(d.Dependencies, pkg)...)
+	}
 	return out
 }
 
@@ -833,17 +856,76 @@ func cmpComponent(a, b string) int {
 		}
 		return 1
 	}
-	// a pre-release ("-beta") sorts below the bare release it precedes
-	if at == "" && strings.HasPrefix(bt, "-") {
+	if at == bt {
+		return 0
+	}
+	// a pre-release ("-beta", PEP 440 "rc1") sorts below the bare release it precedes
+	if at == "" {
+		if isPreRelease(bt) {
+			return 1
+		}
+		return -1
+	}
+	if bt == "" {
+		if isPreRelease(at) {
+			return -1
+		}
 		return 1
 	}
-	if bt == "" && strings.HasPrefix(at, "-") {
-		return -1
+	return cmpTail(at, bt)
+}
+
+var preReleaseTail = regexp.MustCompile(`^(?:a|b|c|rc|alpha|beta|pre|preview|dev)[0-9]`)
+
+func isPreRelease(tail string) bool {
+	return strings.HasPrefix(tail, "-") || preReleaseTail.MatchString(tail)
+}
+
+// cmpTail orders two non-numeric tails chunk by chunk, digit runs by value,
+// so "rc9" sorts below "rc10" and "t" below "u".
+func cmpTail(a, b string) int {
+	for a != "" && b != "" {
+		var x, y string
+		x, a = nextChunk(a)
+		y, b = nextChunk(b)
+		if c := cmpChunk(x, y); c != 0 {
+			return c
+		}
 	}
 	switch {
-	case at < bt:
+	case a == "" && b == "":
+		return 0
+	case a == "":
 		return -1
-	case at > bt:
+	}
+	return 1
+}
+
+// nextChunk splits off the leading run of digits or of non-digits.
+func nextChunk(s string) (string, string) {
+	digits := s[0] >= '0' && s[0] <= '9'
+	i := 1
+	for i < len(s) && (s[i] >= '0' && s[i] <= '9') == digits {
+		i++
+	}
+	return s[:i], s[i:]
+}
+
+func cmpChunk(x, y string) int {
+	if x[0] >= '0' && x[0] <= '9' && y[0] >= '0' && y[0] <= '9' {
+		x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
+		if len(x) != len(y) {
+			return cmpInt(len(x), len(y))
+		}
+	}
+	return strings.Compare(x, y)
+}
+
+func cmpInt(a, b int) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
 		return 1
 	}
 	return 0
