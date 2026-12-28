@@ -391,8 +391,9 @@ func markedPlaceholder(l string) bool {
 	if strings.Contains(l, "example") {
 		return true
 	}
+	// filler only pads a mark: without one, "Secret2024" is a password
 	marked := false
-	for _, w := range append(append([]string{}, placeholderMarks...), placeholderFiller...) {
+	for _, w := range placeholderMarks {
 		if strings.Contains(l, w) {
 			marked = true
 			l = strings.ReplaceAll(l, w, "")
@@ -400,6 +401,9 @@ func markedPlaceholder(l string) bool {
 	}
 	if !marked {
 		return false
+	}
+	for _, w := range placeholderFiller {
+		l = strings.ReplaceAll(l, w, "")
 	}
 	for _, c := range l {
 		if c >= 'a' && c <= 'z' {

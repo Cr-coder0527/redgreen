@@ -14,7 +14,10 @@ type toolSpec struct {
 	// rules mounts redgreen's own rules and configs read-only at /rules.
 	// Their version joins the cache key, see rulesVersion.
 	rules bool
-	empty string // error text that means there was nothing to scan
+	// neutralize lists inline suppression markers that no flag turns off.
+	// Files holding one are replaced by a copy with the marker broken.
+	neutralize []string
+	empty      string // error text that means there was nothing to scan
 }
 
 // version approximates the tool version by the image tag; the image
@@ -58,7 +61,8 @@ var tools = []toolSpec{
 			"--format", "sarif", "--output", "/out/trivy.sarif",
 			"--cache-dir", "/cache", "/src",
 		},
-		env: []string{"TRIVY_CACHE_DIR=/cache"},
+		env:        []string{"TRIVY_CACHE_DIR=/cache"},
+		neutralize: []string{"trivy:ignore", "tfsec:ignore"},
 	},
 	{
 		name:  "osv-scanner",

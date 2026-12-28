@@ -94,7 +94,7 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	}
 	// +r3 invalidates entries written before killed scans stopped being
 	// recorded as clean and before checkov paths lost their mount prefix.
-	version := t.version() + "+r3"
+	version := t.version() + "+r4"
 	if t.rules {
 		version += "+rules." + rulesVersion()
 	}
@@ -138,6 +138,18 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 		return nil, err
 	}
 	mounts := r.mounts(t, src, outDir, rulesDir)
+	if len(t.neutralize) > 0 {
+		dir, err := os.MkdirTemp("", "redgreen-clean-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(dir)
+		clean, err := neutralizedMounts(src, dir, t.neutralize)
+		if err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, clean...)
+	}
 
 	runErr := r.docker.Run(ctx, RunOptions{
 		Image:   t.image,

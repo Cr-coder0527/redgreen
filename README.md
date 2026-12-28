@@ -305,7 +305,8 @@ will vary with project size and network speed.
   is red or cannot run, so it can gate CI.
 - Scanner ignore and suppression files in the scanned project do not apply. gitleaks, osv-scanner
   and checkov run with redgreen's own configs, so `.gitleaks.toml`, `.gitleaksignore`, inline
-  `gitleaks:allow`, `osv-scanner.toml` and `.checkov.yaml` cannot hide a finding. Trivy's and
+  `gitleaks:allow`, `osv-scanner.toml`, `.checkov.yaml`, inline `trivy:ignore`, `tfsec:ignore`
+  and `checkov:skip` cannot hide a finding. Trivy's and
   opengrep's ignore files were not honoured in testing either, so do not rely on them. To accept
   a finding, use the redgreen baseline (`redgreen baseline`).
   A committed secret under `.redgreen/` is still reported.
