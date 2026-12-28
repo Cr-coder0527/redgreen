@@ -368,21 +368,54 @@ func looksPlaceholder(v string, shaped bool) bool {
 		if strings.Contains(l, "example") || standaloneMark.MatchString(l) {
 			return true
 		}
-	} else {
-		for _, mark := range placeholderMarks {
-			if strings.Contains(l, mark) {
-				return true
-			}
-		}
+	} else if markedPlaceholder(l) {
+		return true
 	}
 	// variable references and templates are not literal credentials
-	if strings.HasPrefix(v, "$") || strings.HasPrefix(v, "%") ||
-		strings.HasPrefix(v, "<") || strings.HasPrefix(v, "{") ||
-		strings.Contains(v, "${") {
+	if templateRef.MatchString(v) || strings.Contains(v, "${") {
 		return true
 	}
 	return isRepeat(v) || isSequence(v)
 }
+
+// placeholderFiller are the words that pad a placeholder ("your-api-key-here").
+var placeholderFiller = []string{
+	"api", "key", "here", "secret", "token", "password", "pass", "value",
+	"goes", "change", "me", "my", "your", "string", "pwd",
+}
+
+// markedPlaceholder reports whether the marks and filler words account for
+// all of a generic value. A mark merely inside a password ("Insert-Prod-2024")
+// does not make it a placeholder.
+func markedPlaceholder(l string) bool {
+	if strings.Contains(l, "example") {
+		return true
+	}
+	// filler only pads a mark: without one, "Secret2024" is a password
+	marked := false
+	for _, w := range placeholderMarks {
+		if strings.Contains(l, w) {
+			marked = true
+			l = strings.ReplaceAll(l, w, "")
+		}
+	}
+	if !marked {
+		return false
+	}
+	for _, w := range placeholderFiller {
+		l = strings.ReplaceAll(l, w, "")
+	}
+	for _, c := range l {
+		if c >= 'a' && c <= 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+// templateRef matches a whole variable reference or placeholder token. A
+// value that merely starts with "$" is a literal credential.
+var templateRef = regexp.MustCompile(`^(?:\$\{?[A-Z_][A-Z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%|<[^<>]*>|\{[^{}]*\})$`)
 
 func isRepeat(v string) bool {
 	for i := 1; i < len(v); i++ {

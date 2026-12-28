@@ -11,10 +11,13 @@ type toolSpec struct {
 	args    []string
 	network bool     // see per-tool comments
 	env     []string // extra container env on top of HOME=/tmp
-	// rules mounts redgreen's own ruleset read-only at /rules. Its
-	// version joins the cache key, see rulesVersion.
+	// rules mounts redgreen's own rules and configs read-only at /rules.
+	// Their version joins the cache key, see rulesVersion.
 	rules bool
-	empty string // error text that means there was nothing to scan
+	// neutralize lists inline suppression markers that no flag turns off.
+	// Files holding one are replaced by a copy with the marker broken.
+	neutralize []string
+	empty      string // error text that means there was nothing to scan
 }
 
 // version approximates the tool version by the image tag; the image
@@ -35,9 +38,13 @@ var tools = []toolSpec{
 		name:  "gitleaks",
 		image: "zricethezav/gitleaks:v8.18.4",
 		// secrets scan is fully offline; --redact keeps cleartext out of
-		// the report we cache and forward
+		// the report we cache and forward. The config and
+		// --ignore-gitleaks-allow keep the project's own allowlists and
+		// inline gitleaks:allow comments from hiding a secret.
+		rules: true,
 		args: []string{
 			"detect", "--source", "/src", "--no-git",
+			"--config", "/rules/" + gitleaksFile, "--ignore-gitleaks-allow",
 			"--report-format", "sarif", "--report-path", "/out/gitleaks.sarif",
 			"--exit-code", "0", "--redact",
 		},
@@ -54,17 +61,20 @@ var tools = []toolSpec{
 			"--format", "sarif", "--output", "/out/trivy.sarif",
 			"--cache-dir", "/cache", "/src",
 		},
-		env: []string{"TRIVY_CACHE_DIR=/cache"},
+		env:        []string{"TRIVY_CACHE_DIR=/cache"},
+		neutralize: []string{"trivy:ignore", "tfsec:ignore"},
 	},
 	{
 		name:  "osv-scanner",
 		image: "ghcr.io/google/osv-scanner:v2.0.2",
-		// queries the osv.dev API per dependency; no offline mode
+		// queries the osv.dev API per dependency; no offline mode.
+		// --config keeps a project's osv-scanner.toml from hiding packages.
 		network: true,
+		rules:   true,
 		// it fails on a project with nothing for it to read
 		empty: "No package sources found",
 		args: []string{
-			"scan", "--recursive",
+			"scan", "--recursive", "--config", "/rules/" + osvFile,
 			"--format", "sarif", "--output", "/out/osv.sarif", "/src",
 		},
 	},
@@ -73,10 +83,13 @@ var tools = []toolSpec{
 		image: "bridgecrew/checkov:3.4.15",
 		// static IaC checks run offline; --soft-fail keeps a findings
 		// run from looking like a crash. checkov treats the output path
-		// as a directory and writes results_sarif.sarif inside it
+		// as a directory and writes results_sarif.sarif inside it.
+		// --config-file keeps a project's .checkov.yaml from skipping checks.
+		rules: true,
 		args: []string{
 			"-d", "/src", "-o", "sarif",
 			"--output-file-path", "/out", "--soft-fail",
+			"--config-file", "/rules/" + checkovFile,
 		},
 	},
 	{

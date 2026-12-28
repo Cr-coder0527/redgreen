@@ -12,7 +12,8 @@ inputs:
   verify:
     description: >-
       "true" runs the saved lock tests as part of the check. "false" passes
-      --no-verify.
+      --no-verify. On pull requests the saved tests always come from the base
+      branch, never from the pull request.
     required: false
     default: "true"
   upload-sarif:
@@ -27,7 +28,7 @@ inputs:
     description: >-
       On pull requests the baseline is read from the base branch, so a pull
       request cannot accept its own findings. "true" uses the pull request's
-      copy instead.
+      copy instead. It does not change where the saved tests come from.
     required: false
     default: "false"
 
@@ -73,26 +74,67 @@ runs:
           exit 2
         fi
 
-    - name: Use the base branch's baseline
-      if: github.event_name == 'pull_request' && inputs.trust-head-baseline != 'true'
+    - name: Use the base branch's baseline and saved tests
+      if: github.event_name == 'pull_request'
       shell: bash
       env:
         INPUT_PATH: ${{ inputs.path }}
+        INPUT_TRUST_HEAD_BASELINE: ${{ inputs.trust-head-baseline }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        FETCH_TOKEN: ${{ github.token }}
       run: |
-        file="$INPUT_PATH/.redgreen-baseline.json"
-        if [ ! -e "$file" ] && [ ! -L "$file" ]; then
-          exit 0
-        fi
-        git -C "$INPUT_PATH" fetch --quiet --depth=1 origin "$BASE_SHA" || {
-          echo "::error::could not fetch the base commit to read the baseline" >&2
+        dir="$INPUT_PATH"
+        state="$dir/.redgreen"
+        tests="$state/tests"
+
+        # Fetch the base commit with the job token passed on the command line, so
+        # it is not stored in .git/config. The checkout may use persist-credentials: false.
+        prefix=$(git -C "$dir" rev-parse --show-prefix) || {
+          echo "::error::path is not inside a git checkout" >&2
           exit 2
         }
-        rm -f -- "$file"
-        if git -C "$INPUT_PATH" cat-file -e "$BASE_SHA:./.redgreen-baseline.json" 2>/dev/null; then
-          git -C "$INPUT_PATH" show "$BASE_SHA:./.redgreen-baseline.json" > "$file"
+        auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')
+        # actions/checkout may have saved its own header; the empty value drops
+        # it, because a server rejects two Authorization headers
+        header="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader"
+        git -C "$dir" -c "$header=" -c "$header=AUTHORIZATION: basic $auth" \
+          fetch --quiet --depth=1 origin "$BASE_SHA" || {
+          echo "::error::could not fetch the base commit to read the baseline and saved tests" >&2
+          exit 2
+        }
+
+        # Baseline: a pull request's own copy is replaced by the base branch's.
+        if [ "$INPUT_TRUST_HEAD_BASELINE" != "true" ]; then
+          file="$dir/.redgreen-baseline.json"
+          if [ -e "$file" ] || [ -L "$file" ]; then
+            rm -f -- "$file"
+            if git -C "$dir" cat-file -e "$BASE_SHA:${prefix}.redgreen-baseline.json" 2>/dev/null; then
+              git -C "$dir" show "$BASE_SHA:${prefix}.redgreen-baseline.json" > "$file"
+            else
+              echo "::warning::the base branch has no baseline, so every finding counts as new"
+            fi
+          fi
+        fi
+
+        # Saved tests are shell scripts. On a pull request they are the base
+        # branch's, so code the pull request adds, edits or deletes under
+        # .redgreen/tests never runs, and neither does its status.json.
+        if [ -L "$state" ] || [ -L "$tests" ]; then
+          echo "::error::.redgreen or .redgreen/tests is a symbolic link" >&2
+          exit 2
+        fi
+        if [ -e "$tests" ]; then
+          find "$tests" -mindepth 1 -delete
+        fi
+        mkdir -p "$tests"
+        # git archive resolves the path from the working directory, so it runs at the top level.
+        top=$(git -C "$dir" rev-parse --show-toplevel)
+        if [ "$(git -C "$dir" cat-file -t "$BASE_SHA:${prefix}.redgreen/tests" 2>/dev/null)" = "tree" ]; then
+          git -C "$top" archive --format=tar "$BASE_SHA:${prefix}.redgreen/tests" | tar -x -f - -C "$tests"
+          find "$tests" -type l -delete
+          echo "::notice::pull request: saved tests are taken from the base branch"
         else
-          echo "::warning::the base branch has no baseline, so every finding counts as new"
+          echo "::notice::the base branch has no saved tests, so none run on this pull request"
         fi
 
     - name: Run redgreen check
@@ -108,10 +150,21 @@ runs:
         fi
         args+=("$INPUT_PATH")
 
+        # redgreen runs saved tests as its children, and a child can read its
+        # parent's environment. Pass only what redgreen and its scanners need, so
+        # runner tokens such as ACTIONS_RUNTIME_TOKEN are not visible to them.
+        keep=()
+        for name in PATH HOME TMPDIR LANG LC_ALL DOCKER_HOST DOCKER_CONFIG DOCKER_CONTEXT \
+          XDG_RUNTIME_DIR HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+          if [ -n "${!name+set}" ]; then
+            keep+=("$name=${!name}")
+          fi
+        done
+
         # Keep going on exit 1 and 2 so the report is uploaded and summarised;
         # the last step fails the job with this code.
         set +e
-        "$RUNNER_TEMP/redgreen" "${args[@]}"
+        env -i "${keep[@]}" "$RUNNER_TEMP/redgreen" "${args[@]}"
         code=$?
         set -e
 

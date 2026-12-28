@@ -94,7 +94,7 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	}
 	// +r3 invalidates entries written before killed scans stopped being
 	// recorded as clean and before checkov paths lost their mount prefix.
-	version := t.version() + "+r3"
+	version := t.version() + "+r4"
 	if t.rules {
 		version += "+rules." + rulesVersion()
 	}
@@ -129,17 +129,26 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 		}
 	}
 
-	mounts := r.mounts(t, src, outDir)
-	if t.rules {
-		rulesDir, err := os.MkdirTemp("", "redgreen-rules-")
+	rulesDir, err := os.MkdirTemp("", "redgreen-rules-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(rulesDir)
+	if err := writeRules(rulesDir); err != nil {
+		return nil, err
+	}
+	mounts := r.mounts(t, src, outDir, rulesDir)
+	if len(t.neutralize) > 0 {
+		dir, err := os.MkdirTemp("", "redgreen-clean-")
 		if err != nil {
 			return nil, err
 		}
-		defer os.RemoveAll(rulesDir)
-		if err := writeRules(rulesDir); err != nil {
+		defer os.RemoveAll(dir)
+		clean, err := neutralizedMounts(src, dir, t.neutralize)
+		if err != nil {
 			return nil, err
 		}
-		mounts = append(mounts, Mount{Source: rulesDir, Target: "/rules", ReadOnly: true})
+		mounts = append(mounts, clean...)
 	}
 
 	runErr := r.docker.Run(ctx, RunOptions{
@@ -183,10 +192,21 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	return fs, nil
 }
 
-func (r *Runner) mounts(t toolSpec, src, outDir string) []Mount {
+func (r *Runner) mounts(t toolSpec, src, outDir, rulesDir string) []Mount {
 	m := []Mount{
 		{Source: src, Target: "/src", ReadOnly: true},
 		{Source: outDir, Target: "/out"},
+	}
+	if t.rules {
+		m = append(m, Mount{Source: rulesDir, Target: "/rules", ReadOnly: true})
+	}
+	if t.name == "gitleaks" {
+		// gitleaks reads .gitleaksignore from the scanned tree. Mask it with
+		// an empty file. Docker can only mount over a path that exists, and
+		// the source is read-only, so there is nothing to mask when it is absent.
+		if _, err := os.Lstat(filepath.Join(src, ".gitleaksignore")); err == nil {
+			m = append(m, Mount{Source: filepath.Join(rulesDir, emptyFile), Target: "/src/.gitleaksignore", ReadOnly: true})
+		}
 	}
 	if t.name == "trivy" {
 		// persistent vuln DB; survives container removal, so repeat
@@ -254,13 +274,23 @@ func collectSARIF(dir string) ([]finding.Finding, int, error) {
 // the whole tree, so without this filter a rescan would report the project's
 // reports, caches and generated tests as findings. It also runs on cached
 // results, so entries stored before this check are cleaned too.
-const stateDir = ".redgreen"
+//
+// Secret findings are kept even inside stateDir: a credential committed there
+// is still a credential. The cache under stateDir/cache is redgreen's own
+// scratch data and is always dropped.
+const (
+	stateDir = ".redgreen"
+	cacheDir = stateDir + "/cache"
+)
 
 func dropStateFindings(found []finding.Finding) []finding.Finding {
 	out := found[:0]
 	for _, f := range found {
 		p := path.Clean(normalizePath(f.Location.Path))
-		if p == stateDir || strings.HasPrefix(p, stateDir+"/") {
+		if p == cacheDir || strings.HasPrefix(p, cacheDir+"/") {
+			continue
+		}
+		if (p == stateDir || strings.HasPrefix(p, stateDir+"/")) && !isSecret(f) {
 			continue
 		}
 		out = append(out, f)

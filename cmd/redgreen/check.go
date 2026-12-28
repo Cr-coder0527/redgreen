@@ -81,6 +81,9 @@ func runCheck(ctx context.Context, args []string) int {
 		return 2
 	}
 
+	if verify {
+		warnSavedTests(os.Stderr, dir, "pass --no-verify")
+	}
 	s, err := checkDir(ctx, dir, verify)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "check:", err)
@@ -177,6 +180,18 @@ func allTestsRecorded(dir string, saved []locktest.Saved) error {
 		}
 	}
 	return nil
+}
+
+// warnSavedTests says, before any saved test runs, that the directory's
+// shell scripts are about to execute with this user's privileges. hint names
+// the flag that skips them, for a repository the user did not write.
+func warnSavedTests(w io.Writer, dir, hint string) {
+	has, err := hasTestFiles(dir)
+	if err != nil || !has {
+		return
+	}
+	fmt.Fprintf(w, "warning: running shell scripts from %s; %s if you do not trust this repository\n",
+		filepath.Join(dir, testsDirRel), hint)
 }
 
 func hasTestFiles(dir string) (bool, error) {

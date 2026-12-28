@@ -63,6 +63,9 @@ func runLock(ctx context.Context, args []string) int {
 		return 2
 	}
 
+	if verify {
+		warnSavedTests(os.Stderr, dir, "run without --verify")
+	}
 	s, err := lockDir(ctx, dir, verify)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "lock:", err)

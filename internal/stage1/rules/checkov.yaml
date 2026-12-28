@@ -1,0 +1,2 @@
+# redgreen owns this file. Scanned projects cannot change how checkov runs.
+soft-fail: true

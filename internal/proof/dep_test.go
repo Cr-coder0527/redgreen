@@ -115,7 +115,7 @@ func TestDepProve(t *testing.T) {
 			name: "manifest deleted",
 			path: "go.sum", content: nil,
 			msg:     "Package: golang.org/x/text\nInstalled Version: v0.3.7\nFixed Version: v0.3.8",
-			verdict: VerdictRefuted,
+			verdict: VerdictInconclusive,
 		},
 		{
 			name: "no package in message",

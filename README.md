@@ -111,6 +111,13 @@ covers. If the tests are committed without `status.json`, `check` exits `2` rath
 guess. On a fresh checkout with no `.redgreen/`, `check` finds no saved tests and judges
 findings only.
 
+Saved tests are shell scripts, so running `check` or `lock --verify` runs code from the
+repository with your permissions. Each script gets an empty `HOME` and a short environment
+(`PATH`, `TMPDIR`, `LANG`, `LC_ALL`). A child process can still read its parent's environment,
+so that is not a sandbox. Before either command runs scripts, it prints a warning that names
+`.redgreen/tests/`. On a repository you did not write, use `--no-verify`. A symbolic link in
+`.redgreen/tests/` is refused.
+
 ## CI
 
 The repository ships a composite GitHub Action at `action.yml`. It builds redgreen from its own
@@ -122,7 +129,7 @@ complete.
 | Input         | Default | Meaning                                                                                  |
 |---------------|---------|------------------------------------------------------------------------------------------|
 | `path`        | `.`     | Directory to check, relative to the workspace                                            |
-| `verify`      | `true`  | `true` runs the saved lock tests too; `false` passes `--no-verify`                       |
+| `verify`      | `true`  | `true` runs the saved lock tests too; `false` passes `--no-verify`. On pull requests the saved tests come from the base branch |
 | `upload-sarif`| `true`  | Upload the SARIF report to code scanning (needs `security-events: write`)                |
 
 The output `exit-code` holds check's exit code.
@@ -144,6 +151,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: Munawarhussain729/redgreen@v0.6.0
         with:
           path: .
@@ -155,15 +164,37 @@ Permissions: `contents: read` is enough to check. `security-events: write` is ne
 SARIF upload. On pull requests from forks the token cannot write code scanning results, so the
 upload step logs a warning and the job result still follows check's exit code.
 
-On pull requests the action reads the baseline from the base branch, so a pull request cannot
-accept its own findings. Commit the first baseline to the base branch, or set
-`trust-head-baseline: "true"` if you would rather review baseline changes yourself. Protect
-`.redgreen-baseline.json` and `.redgreen/tests/` with CODEOWNERS: a pull request can still edit
-or delete saved tests. Saved tests run with only `PATH`, `HOME`, `TMPDIR` and locale variables.
+On pull requests the action takes the baseline and the saved tests from the base branch. A pull
+request cannot accept its own findings, and the saved tests it runs are the base branch's
+copies. A script the pull request adds, edits or deletes under `.redgreen/tests/` is never run,
+and neither is its `status.json`. `trust-head-baseline: "true"` changes only the baseline; it
+does not change where the saved tests come from. Protect `.redgreen-baseline.json` and
+`.redgreen/tests/` with CODEOWNERS, because what the base branch contains is what runs.
 
-Do not run this action from `pull_request_target`. The lock tests are shell scripts from the
-checked-out repository. Under `pull_request_target` they would run with a write-scoped token and
-repository secrets against code from a fork. Use `pull_request` as in the example.
+The example sets `persist-credentials: false` on the checkout step. The base-branch scripts run
+inside the pull request's checkout, so a token left in `.git/config` would be readable by them.
+The action fetches the base commit with the job token on the command line and stores nothing, so
+the checkout does not need stored credentials.
+
+What changes for pull requests:
+
+- A test that a pull request adds does not run on that pull request. It runs once it is on the
+  base branch.
+- A pull request that fixes a locked bug turns the base branch's saved test green in its own
+  checkout, as before.
+- If the base branch has no saved tests, no saved test runs on the pull request. The log says so.
+- The redgreen process gets only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, the Docker settings
+  (`DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_CONTEXT`), proxy variables and `XDG_RUNTIME_DIR`.
+  Runner tokens are not passed on.
+- Symbolic links under the base branch's `.redgreen/tests/` are dropped.
+
+What still runs: a base-branch script can read any file in the pull request's checkout, and a
+script that runs a tool on that tree (for example `go test ./...` or `npm test`) would run the
+pull request's code. The generated tests use only `sh`, `find`, `grep` and `awk` on project
+files, which is what the generator in this version writes. The action cannot check a script you
+wrote by hand, so review saved tests as code. Do not run this action from
+`pull_request_target`; it would run base-branch scripts with a write-scoped token against a
+fork's checkout.
 
 ### Install in CI without the action
 
@@ -267,10 +298,18 @@ will vary with project size and network speed.
   fixed, and removing an unflagged identical line also counts; rescan to confirm. Adding a
   new matching line turns a test red. Tests made by older versions must be regenerated with
   `scan`, `prove` and `lock`.
-- `redgreen lock --verify` runs only `sh` on scripts inside `.redgreen/tests/` and ignores
-  any command stored in `status.json`; the scripts themselves still come from the project,
-  so read them before running on code you do not trust. It exits non-zero while any test is
-  red or cannot run, so it can gate CI.
+- `redgreen lock --verify` runs only `sh` on regular files inside `.redgreen/tests/` and
+  ignores any command stored in `status.json`. The scripts still come from the project, so read
+  them before running on code you do not trust: they run with an empty `HOME` but with your
+  permissions, and a child can read its parent's environment. It exits non-zero while any test
+  is red or cannot run, so it can gate CI.
+- Scanner ignore and suppression files in the scanned project do not apply. gitleaks, osv-scanner
+  and checkov run with redgreen's own configs, so `.gitleaks.toml`, `.gitleaksignore`, inline
+  `gitleaks:allow`, `osv-scanner.toml`, `.checkov.yaml`, inline `trivy:ignore`, `tfsec:ignore`
+  and `checkov:skip` cannot hide a finding. Trivy's and
+  opengrep's ignore files were not honoured in testing either, so do not rely on them. To accept
+  a finding, use the redgreen baseline (`redgreen baseline`).
+  A committed secret under `.redgreen/` is still reported.
 - Secret values are not written under `.redgreen/`: findings, proofs, triage state, reports
   and generated tests hold a `<redacted>` placeholder in place of a detected value. State
   written by 0.5.1 may still hold one, so delete `.redgreen/` and run `scan`, `prove` and
