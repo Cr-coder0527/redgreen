@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -38,6 +39,10 @@ func TestHasInfrastructure(t *testing.T) {
 		{"cloudformation json", map[string]string{"cf/stack.json": `{"AWSTemplateFormatVersion":"2010-09-09"}`}, true},
 		{"github workflow", map[string]string{".github/workflows/ci.yml": "on: push\n"}, true},
 		{"gitlab ci", map[string]string{".gitlab-ci.yml": "stages: []\n"}, true},
+		{"circleci config", map[string]string{".circleci/config.yml": "version: 2.1\njobs:\n  build:\n    machine: true\n"}, true},
+		{"padded cloudformation json", map[string]string{"cf/big.json": strings.Repeat(" ", iacMarkerBytes+1) + `{"AWSTemplateFormatVersion":"2010-09-09"}`}, true},
+		{"padded privileged pod", map[string]string{"k8s/pod.yaml": "# " + strings.Repeat("x", iacMarkerBytes+1) + "\napiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - securityContext:\n      privileged: true\n"}, true},
+		{"oversize plain yaml", map[string]string{"config/big.yaml": strings.Repeat("a: 1\n", iacMarkerBytes)}, true},
 		{"plain yaml", map[string]string{"config/app.yaml": "name: app\nport: 8080\n"}, false},
 		{"state dir is not the project", map[string]string{".redgreen/tests/x.tf": "resource {}"}, false},
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 // iacMarkerBytes caps how much of a YAML or JSON file is read when looking
-// for infrastructure markers.
+// for infrastructure markers. Larger files count as infrastructure.
 const iacMarkerBytes = 64 << 10
 
 // iacMarkers are text that a Kubernetes, CloudFormation or ARM template
@@ -64,19 +64,29 @@ func isInfrastructureFile(root, p, name string) bool {
 	if ext != ".yml" && ext != ".yaml" && ext != ".json" {
 		return false
 	}
-	if strings.HasPrefix(filepath.ToSlash(rel), ".github/workflows/") {
+	slashRel := filepath.ToSlash(rel)
+	if strings.HasPrefix(slashRel, ".github/workflows/") || slashRel == ".circleci/config.yml" {
 		return true
 	}
 	return hasIaCMarker(p)
 }
 
 // hasIaCMarker reads the start of a file and looks for a template marker.
+// A file larger than the read cap is treated as infrastructure: padding can
+// push a marker past the cap, and a clean verdict on it would be wrong.
 func hasIaCMarker(p string) bool {
 	f, err := os.Open(p)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	if info.Size() > iacMarkerBytes {
+		return true
+	}
 	head, err := io.ReadAll(io.LimitReader(f, iacMarkerBytes))
 	if err != nil {
 		return false
