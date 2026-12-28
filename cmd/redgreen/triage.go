@@ -152,6 +152,7 @@ func triageDir(ctx context.Context, dir string, batchSize, maxCalls int, local *
 		MaxCalls:  maxCalls,
 		WorkDir:   workDir,
 		Verdicts:  verdictCache(),
+		Tree:      stage1.TreeKey(dir),
 		Model:     "claude",
 		Context: func(f finding.Finding) string {
 			return triage.SourceContextWithFindings(dir, f, findings)
@@ -201,6 +202,7 @@ func triageTiered(ctx context.Context, dir string, findings []finding.Finding, b
 		MaxCalls:    maxCalls,
 		WorkDir:     workDir,
 		Verdicts:    verdictCache(),
+		Tree:        stage1.TreeKey(dir),
 		Model:       "ollama:" + local.Model,
 		RemoteModel: "claude",
 		Context: func(f finding.Finding) string {

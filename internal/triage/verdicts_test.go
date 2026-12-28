@@ -38,6 +38,7 @@ func verdictOpts(cache *VerdictCache, model string, ctxText string) Options {
 		BatchSize: 10,
 		Verdicts:  cache,
 		Model:     model,
+		Tree:      "tree-a",
 		Context:   func(finding.Finding) string { return ctxText },
 	}
 }
@@ -95,6 +96,49 @@ func TestVerdictKeyCoversModelAndContext(t *testing.T) {
 	}
 	if fake.calls != 3 {
 		t.Fatalf("changed context reused a verdict (calls=%d)", fake.calls)
+	}
+}
+
+// The model may read any file in the project, so a verdict made for one tree
+// state must not be reused after another file changed.
+func TestVerdictKeyCoversTreeState(t *testing.T) {
+	dir := t.TempDir()
+	fake := &judgeFake{reply: notExploitable}
+	cache := NewVerdictCache(dir)
+
+	opt := verdictOpts(cache, "claude", "ctx")
+	if _, err := Run(context.Background(), fake, verdictFixtures(), opt); err != nil {
+		t.Fatal(err)
+	}
+	opt.Tree = "tree-b"
+	if _, err := Run(context.Background(), fake, verdictFixtures(), opt); err != nil {
+		t.Fatal(err)
+	}
+	if fake.calls != 2 {
+		t.Fatalf("changed tree reused a verdict (calls=%d)", fake.calls)
+	}
+	opt.Tree = "tree-a"
+	if _, err := Run(context.Background(), fake, verdictFixtures(), opt); err != nil {
+		t.Fatal(err)
+	}
+	if fake.calls != 2 {
+		t.Fatalf("unchanged tree did not reuse its verdict (calls=%d)", fake.calls)
+	}
+}
+
+// Without a tree state nothing can be proven unchanged, so nothing is reused.
+func TestNoTreeStateMeansNoReuse(t *testing.T) {
+	cache := NewVerdictCache(t.TempDir())
+	fake := &judgeFake{reply: notExploitable}
+	opt := verdictOpts(cache, "claude", "ctx")
+	opt.Tree = ""
+	for i := 0; i < 2; i++ {
+		if _, err := Run(context.Background(), fake, verdictFixtures(), opt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fake.calls != 2 {
+		t.Fatalf("calls = %d, want 2 without a tree state", fake.calls)
 	}
 }
 

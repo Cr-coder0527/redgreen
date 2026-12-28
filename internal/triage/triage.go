@@ -37,6 +37,10 @@ type Options struct {
 	Verdicts    *VerdictCache
 	Model       string
 	RemoteModel string
+	// Tree names the scanned tree state (see stage1.TreeKey). The model may
+	// read any file in the tree, so it is part of the verdict key. Empty
+	// disables verdict reuse: an unknown state cannot be shown unchanged.
+	Tree string
 }
 
 func (o Options) withDefaults() Options {
@@ -54,6 +58,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.Context == nil {
 		o.Context = func(finding.Finding) string { return "" }
+	}
+	if o.Tree == "" {
+		o.Verdicts = nil
 	}
 	return o
 }
@@ -179,7 +186,7 @@ func judge(ctx context.Context, a adapter.CliAdapter, findings []finding.Finding
 	var pending []int
 	for i := range out {
 		items[i] = promptItem(out[i], opt)
-		keys[i] = verdictKey(opt.Model, items[i])
+		keys[i] = verdictKey(opt.Model, opt.Tree, items[i])
 		if v, ok := opt.Verdicts.load(keys[i]); ok && v.ID == out[i].ID {
 			apply(out[i:i+1], map[string]verdict{v.ID: v})
 			continue

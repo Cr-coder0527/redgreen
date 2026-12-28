@@ -67,12 +67,12 @@ func (c *VerdictCache) save(key string, v verdict) {
 }
 
 // verdictKey covers the finding ID, the redacted text sent to the model, the
-// model label and the prompt version. Anything else that changes a verdict,
-// such as other files the model reads, is not part of the key.
-func verdictKey(model string, item promptFinding) string {
+// model label, the prompt version and the scanned tree state. The tree state
+// matters because the model may read files beyond the finding's context.
+func verdictKey(model, tree string, item promptFinding) string {
 	raw, _ := json.Marshal(item)
 	h := sha256.New()
-	h.Write([]byte("triage\x00" + promptVersion + "\x00" + model + "\x00"))
+	h.Write([]byte("triage\x00" + promptVersion + "\x00" + model + "\x00" + tree + "\x00"))
 	h.Write(raw)
 	return hex.EncodeToString(h.Sum(nil))
 }

@@ -382,6 +382,12 @@ func dropStateFindings(found []finding.Finding) []finding.Finding {
 	return out
 }
 
+// TreeKey names the state of a scanned tree: its HEAD commit plus the file
+// fingerprint. Scan results and triage verdicts are both keyed on it.
+func TreeKey(dir string) string {
+	return gitHead(dir) + "\x00" + treeState(dir)
+}
+
 func gitHead(dir string) string {
 	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	if err != nil {
