@@ -75,11 +75,23 @@ func Snippet(s string) string {
 // Message scrubs a finding message. Dependency messages name a package
 // and version that other stages parse, so they get the labelled pass only.
 func Message(s string) string {
-	if strings.HasPrefix(s, "Package '") {
-		return Text(s)
+	m := depPrefix.FindString(s)
+	if m == "" {
+		return Snippet(s)
 	}
-	return Snippet(s)
+	// keep the package as written; the rest gets the unlabelled pass,
+	// except links, whose paths look like tokens
+	words := strings.Split(Text(s[len(m):]), " ")
+	for i, w := range words {
+		if !strings.Contains(w, "://") {
+			words[i] = Snippet(w)
+		}
+	}
+	return m + strings.Join(words, " ")
 }
+
+// depPrefix is the package and version that open a dependency message.
+var depPrefix = regexp.MustCompile(`^Package '[^'\s]+@[^'\s]+'`)
 
 // keepQuotes replaces a matched value and keeps its surrounding quotes, so
 // the construct still reads as a quoted literal.
@@ -131,14 +143,26 @@ func entropy(s string) float64 {
 // properties. The snippet property gets the unlabelled-token pass too.
 func Finding(f *finding.Finding) {
 	f.Message = Message(f.Message)
-	f.Title = Text(f.Title)
+	f.Title = Snippet(f.Title)
+	// model and oracle output can echo a value back; fresh copies so a
+	// caller's finding keeps its own
+	if f.Triage != nil {
+		t := *f.Triage
+		t.Rationale = Snippet(t.Rationale)
+		f.Triage = &t
+	}
+	if f.Proof != nil {
+		p := *f.Proof
+		p.Evidence = Text(p.Evidence)
+		f.Proof = &p
+	}
 	if f.Properties == nil {
 		return
 	}
 	// a fresh map: a caller's finding must keep its own values
 	clean := make(map[string]string, len(f.Properties))
 	for k, v := range f.Properties {
-		if k == "snippet" {
+		if k == "snippet" || k == "lines" {
 			clean[k] = Snippet(v)
 		} else {
 			clean[k] = Text(v)
