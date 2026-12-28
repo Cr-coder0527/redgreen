@@ -18,6 +18,7 @@ func useAdapters(t *testing.T, local, claude adapter.CliAdapter) {
 }
 
 func TestLocalTierRefusesRemoteHostWithoutOptIn(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
 	writeFindingsSARIF(t, dir, sampleScanFindings())
 	claude := &fakeCli{}
@@ -38,6 +39,7 @@ func TestLocalTierRefusesRemoteHostWithoutOptIn(t *testing.T) {
 }
 
 func TestLocalTierUnavailableIsAnErrorNotAFallback(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
 	writeFindingsSARIF(t, dir, sampleScanFindings())
 	local := &fakeCli{availableErr: errString("ollama: model qwen3:8b is not installed")}
@@ -54,6 +56,7 @@ func TestLocalTierUnavailableIsAnErrorNotAFallback(t *testing.T) {
 }
 
 func TestLocalTierEscalatesOnlyWhatItIsUncertainAbout(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
 	findings := sampleScanFindings() // [0] high severity, [1] medium
 	writeFindingsSARIF(t, dir, findings)
@@ -91,6 +94,7 @@ func TestLocalTierEscalatesOnlyWhatItIsUncertainAbout(t *testing.T) {
 }
 
 func TestLocalTierWithoutClaudeNeverDismisses(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
 	findings := sampleScanFindings()
 	writeFindingsSARIF(t, dir, findings)

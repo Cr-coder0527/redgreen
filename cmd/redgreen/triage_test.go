@@ -93,6 +93,7 @@ func mustID(f finding.Finding) string {
 }
 
 func TestRunTriageHappyPath(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
 	writeFindingsSARIF(t, dir, sampleScanFindings())
 
@@ -129,6 +130,7 @@ func TestRunTriageHappyPath(t *testing.T) {
 }
 
 func TestRunTriageMissingInput(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
 	old := newClaudeAdapter
 	newClaudeAdapter = func() adapter.CliAdapter { return &fakeCli{} }
@@ -141,6 +143,7 @@ func TestRunTriageMissingInput(t *testing.T) {
 }
 
 func TestRunTriageQuotaStopsWithPartialOutput(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
 	writeFindingsSARIF(t, dir, sampleScanFindings())
 
@@ -176,6 +179,7 @@ func TestRunTriageQuotaStopsWithPartialOutput(t *testing.T) {
 }
 
 func TestRunTriageUnavailableAdapterSavesPartial(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
 	writeFindingsSARIF(t, dir, sampleScanFindings())
 
@@ -205,6 +209,7 @@ func TestRunTriageUnavailableAdapterSavesPartial(t *testing.T) {
 }
 
 func TestRunTriageBatchErrorContinuesAndSaves(t *testing.T) {
+	t.Setenv("REDGREEN_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
 	writeFindingsSARIF(t, dir, sampleScanFindings())
 

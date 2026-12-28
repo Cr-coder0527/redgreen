@@ -19,6 +19,7 @@ import (
 	"github.com/Munawarhussain729/redgreen/internal/stage1"
 	"github.com/Munawarhussain729/redgreen/internal/statedir"
 	"github.com/Munawarhussain729/redgreen/internal/triage"
+	"github.com/Munawarhussain729/redgreen/internal/usercache"
 )
 
 const triagedFile = ".redgreen/triaged.json"
@@ -150,6 +151,8 @@ func triageDir(ctx context.Context, dir string, batchSize, maxCalls int, local *
 		BatchSize: batchSize,
 		MaxCalls:  maxCalls,
 		WorkDir:   workDir,
+		Verdicts:  verdictCache(),
+		Model:     "claude",
 		Context: func(f finding.Finding) string {
 			return triage.SourceContextWithFindings(dir, f, findings)
 		},
@@ -194,9 +197,12 @@ func triageTiered(ctx context.Context, dir string, findings []finding.Finding, b
 	defer cleanup()
 
 	res, err := triage.RunTiered(ctx, l, remote, findings, triage.Options{
-		BatchSize: batchSize,
-		MaxCalls:  maxCalls,
-		WorkDir:   workDir,
+		BatchSize:   batchSize,
+		MaxCalls:    maxCalls,
+		WorkDir:     workDir,
+		Verdicts:    verdictCache(),
+		Model:       "ollama:" + local.Model,
+		RemoteModel: "claude",
 		Context: func(f finding.Finding) string {
 			return triage.SourceContextWithFindings(dir, f, findings)
 		},
@@ -242,6 +248,17 @@ func (w *quotaWatch) Run(ctx context.Context, req adapter.Request) (adapter.Resp
 		w.hit = true
 	}
 	return resp, err
+}
+
+// verdictCache keeps AI verdicts in redgreen's user cache. It is never read
+// from the scanned project, where a committed file could dismiss a finding.
+// Without a user cache directory, verdicts are simply not reused.
+func verdictCache() *triage.VerdictCache {
+	root, err := usercache.Root("")
+	if err != nil {
+		return nil
+	}
+	return triage.NewVerdictCache(filepath.Join(root, "triage-verdicts"))
 }
 
 func loadFindings(dir string) ([]finding.Finding, error) {

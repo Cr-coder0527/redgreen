@@ -22,6 +22,7 @@ import (
 	"github.com/Munawarhussain729/redgreen/internal/finding"
 	"github.com/Munawarhussain729/redgreen/internal/progress"
 	"github.com/Munawarhussain729/redgreen/internal/sarif"
+	"github.com/Munawarhussain729/redgreen/internal/usercache"
 )
 
 // Skip records a tool that produced no findings, and why.
@@ -297,20 +298,14 @@ func (r *Runner) trivyDBDir() (string, error) {
 	return filepath.Join(root, "trivy-db"), nil
 }
 
-// cacheRoot is redgreen's user cache: REDGREEN_CACHE_DIR, else the OS cache
-// directory, else the project's own cache directory.
+// cacheRoot is redgreen's user cache, or the project's own cache directory
+// when no user cache exists.
 func (r *Runner) cacheRoot() (string, error) {
-	if dir := os.Getenv("REDGREEN_CACHE_DIR"); dir != "" {
-		return dir, nil
+	fallback := ""
+	if r.cache != nil {
+		fallback = r.cache.dir
 	}
-	base, err := os.UserCacheDir()
-	if err == nil && base != "" {
-		return filepath.Join(base, "redgreen"), nil
-	}
-	if r.cache != nil && r.cache.dir != "" {
-		return r.cache.dir, nil
-	}
-	return "", fmt.Errorf("no cache directory")
+	return usercache.Root(fallback)
 }
 
 // pinRegistry returns the pinned opengrep registry ruleset and its digest.
