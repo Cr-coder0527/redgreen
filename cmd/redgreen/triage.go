@@ -13,6 +13,8 @@ import (
 	"github.com/Munawarhussain729/redgreen/internal/adapter/claude"
 	"github.com/Munawarhussain729/redgreen/internal/adapter/ollama"
 	"github.com/Munawarhussain729/redgreen/internal/finding"
+	"github.com/Munawarhussain729/redgreen/internal/locktest/store"
+	"github.com/Munawarhussain729/redgreen/internal/proof"
 	"github.com/Munawarhussain729/redgreen/internal/sarif"
 	"github.com/Munawarhussain729/redgreen/internal/stage1"
 	"github.com/Munawarhussain729/redgreen/internal/statedir"
@@ -46,6 +48,7 @@ type triageSummary struct {
 	Exploitable        int      `json:"likelyExploitable"`
 	Dismissed          int      `json:"dismissed"`
 	Untriaged          int      `json:"untriaged"`
+	Proven             int      `json:"provenSkipped,omitempty"`
 	Escalated          int      `json:"escalated,omitempty"`
 	AdapterUnavailable bool     `json:"adapterUnavailable,omitempty"`
 	AdapterError       string   `json:"adapterError,omitempty"`
@@ -58,8 +61,12 @@ func (s *triageSummary) text() string {
 	if s.AdapterUnavailable {
 		return fmt.Sprintf("0/%d findings triaged (adapter unavailable) -> %s", s.Total, s.Path)
 	}
-	return fmt.Sprintf("%d findings: %d triaged (%d likely exploitable), %d dismissed, %d untriaged -> %s",
-		s.Total, s.Triaged, s.Exploitable, s.Dismissed, s.Untriaged, s.Path)
+	proven := ""
+	if s.Proven > 0 {
+		proven = fmt.Sprintf(" %d already proven and not sent,", s.Proven)
+	}
+	return fmt.Sprintf("%d findings:%s %d triaged (%d likely exploitable), %d dismissed, %d untriaged -> %s",
+		s.Total, proven, s.Triaged, s.Exploitable, s.Dismissed, s.Untriaged, s.Path)
 }
 
 func runTriage(ctx context.Context, args []string) int {
@@ -108,6 +115,9 @@ func triageDir(ctx context.Context, dir string, batchSize, maxCalls int, local *
 	}
 	findings, err := loadFindings(dir)
 	if err != nil {
+		return nil, err
+	}
+	if err := markProven(dir, findings); err != nil {
 		return nil, err
 	}
 	if local != nil {
@@ -210,6 +220,7 @@ func summarizeTriage(res triage.Result, out string, quotaHit bool) *triageSummar
 		Exploitable: counts.exploitable,
 		Dismissed:   counts.dismissed,
 		Untriaged:   counts.untriaged,
+		Proven:      counts.proven,
 		Escalated:   res.Escalated,
 		QuotaHit:    quotaHit,
 		Path:        out,
@@ -250,6 +261,31 @@ func loadFindings(dir string) ([]finding.Finding, error) {
 	return findings, nil
 }
 
+// markProven marks the findings the proof step confirmed, so triage leaves
+// them alone.
+func markProven(dir string, findings []finding.Finding) error {
+	records, err := store.Load(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	confirmed := map[string]bool{}
+	for _, rec := range records {
+		if rec.Result.Verdict == proof.VerdictConfirmed {
+			confirmed[rec.Result.FindingID] = true
+		}
+	}
+	for i := range findings {
+		if confirmed[findings[i].ID] {
+			findings[i].Status = finding.StatusConfirmed
+			findings[i].Proof = &finding.Proof{Verdict: string(proof.VerdictConfirmed)}
+		}
+	}
+	return nil
+}
+
 func saveTriaged(dir string, findings []finding.Finding) error {
 	out := filepath.Join(dir, triagedFile)
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
@@ -267,11 +303,16 @@ type statusCounts struct {
 	exploitable int
 	dismissed   int
 	untriaged   int
+	proven      int
 }
 
 func countByStatus(findings []finding.Finding) statusCounts {
 	var c statusCounts
 	for _, f := range findings {
+		if f.Proof != nil && f.Proof.Verdict == string(proof.VerdictConfirmed) {
+			c.proven++
+			continue
+		}
 		switch f.Status {
 		case finding.StatusDismissed:
 			c.dismissed++
