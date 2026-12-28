@@ -35,6 +35,9 @@ type Result struct {
 	Findings []finding.Finding // deduplicated, fingerprinted, sorted
 	Skipped  []Skip
 	Ran      []string // tools that produced a report (cached counts)
+	// NotApplicable lists tools left out because the tree has nothing they
+	// check. That is not a skip: the scan is still complete without them.
+	NotApplicable []string
 }
 
 type Runner struct {
@@ -75,12 +78,24 @@ func (r *Runner) Run(ctx context.Context, dir string) (*Result, error) {
 	// the key covers uncommitted and ignored files too
 	commit := r.commitHash(src) + "\x00" + treeState(src)
 
+	res := &Result{}
+	active := make([]bool, len(r.tools))
+	for i, t := range r.tools {
+		active[i] = t.appliesTo == nil || t.appliesTo(src)
+		if !active[i] {
+			res.NotApplicable = append(res.NotApplicable, t.name)
+		}
+	}
+
 	// Scanners are independent containers, so they run side by side. Results
 	// are merged in tool order below so the output does not depend on timing.
 	outs := make([]toolOutcome, len(r.tools))
 	sem := make(chan struct{}, maxParallelTools)
 	var wg sync.WaitGroup
 	for i, t := range r.tools {
+		if !active[i] {
+			continue
+		}
 		wg.Add(1)
 		go func(i int, t toolSpec) {
 			defer wg.Done()
@@ -98,8 +113,10 @@ func (r *Runner) Run(ctx context.Context, dir string) (*Result, error) {
 	}
 	wg.Wait()
 
-	res := &Result{}
 	for i, t := range r.tools {
+		if !active[i] {
+			continue
+		}
 		if outs[i].err != nil {
 			res.Skipped = append(res.Skipped, Skip{Tool: t.name, Reason: outs[i].err.Error()})
 			continue

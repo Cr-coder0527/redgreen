@@ -21,6 +21,9 @@ type toolSpec struct {
 	// at registryMount, see registry.go. Its digest joins the cache key.
 	registry bool
 	empty    string // error text that means there was nothing to scan
+	// appliesTo reports whether the tree has anything this tool checks. A
+	// nil appliesTo means the tool always runs.
+	appliesTo func(root string) bool
 }
 
 // version approximates the tool version by the image tag; the image
@@ -88,7 +91,8 @@ var tools = []toolSpec{
 		// run from looking like a crash. checkov treats the output path
 		// as a directory and writes results_sarif.sarif inside it.
 		// --config-file keeps a project's .checkov.yaml from skipping checks.
-		rules: true,
+		rules:     true,
+		appliesTo: hasInfrastructure,
 		args: []string{
 			"-d", "/src", "-o", "sarif",
 			"--output-file-path", "/out", "--soft-fail",
