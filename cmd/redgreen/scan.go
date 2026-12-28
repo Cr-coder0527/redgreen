@@ -21,10 +21,25 @@ type scanSummary struct {
 	Path     string `json:"path"`
 	// Unchecked lists manifests whose dependencies no scanner could read.
 	Unchecked []string `json:"unchecked,omitempty"`
+	// NotRun lists tools left out because the project has nothing they check.
+	// That is not a failure; the summary says so.
+	NotRun []string `json:"notRun,omitempty"`
 }
 
 func (s *scanSummary) text() string {
-	return fmt.Sprintf("%d findings (%d tools ran) -> %s", s.Findings, s.ToolsRan, s.Path)
+	line := fmt.Sprintf("%d findings (%d tools ran) -> %s", s.Findings, s.ToolsRan, s.Path)
+	for _, name := range s.NotRun {
+		line += fmt.Sprintf("; %s not run: %s", name, notRunReason(name))
+	}
+	return line
+}
+
+// notRunReason says why a tool with nothing to check was left out.
+func notRunReason(tool string) string {
+	if tool == "checkov" {
+		return "no infrastructure files"
+	}
+	return "no matching files"
 }
 
 func runScan(ctx context.Context, args []string) int {
@@ -81,6 +96,7 @@ func scanDir(ctx context.Context, dir string) (*scanSummary, error) {
 		ToolsRan:  len(res.Ran),
 		Path:      out,
 		Unchecked: unchecked,
+		NotRun:    res.NotApplicable,
 	}, nil
 }
 
