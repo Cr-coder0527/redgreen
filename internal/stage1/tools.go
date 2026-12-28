@@ -17,7 +17,13 @@ type toolSpec struct {
 	// neutralize lists inline suppression markers that no flag turns off.
 	// Files holding one are replaced by a copy with the marker broken.
 	neutralize []string
-	empty      string // error text that means there was nothing to scan
+	// registry pins opengrep's registry ruleset on the host and mounts it
+	// at registryMount, see registry.go. Its digest joins the cache key.
+	registry bool
+	empty    string // error text that means there was nothing to scan
+	// appliesTo reports whether the tree has anything this tool checks. A
+	// nil appliesTo means the tool always runs.
+	appliesTo func(root string) bool
 }
 
 // version approximates the tool version by the image tag; the image
@@ -85,7 +91,8 @@ var tools = []toolSpec{
 		// run from looking like a crash. checkov treats the output path
 		// as a directory and writes results_sarif.sarif inside it.
 		// --config-file keeps a project's .checkov.yaml from skipping checks.
-		rules: true,
+		rules:     true,
+		appliesTo: hasInfrastructure,
 		args: []string{
 			"-d", "/src", "-o", "sarif",
 			"--output-file-path", "/out", "--soft-fail",
@@ -98,12 +105,13 @@ var tools = []toolSpec{
 		// exists. Built from docker/opengrep — checksum-pinned,
 		// scratch runtime, amd64 and arm64.
 		image: "ghcr.io/munawarhussain729/redgreen-opengrep:1.33.1",
-		// --config auto downloads the registry ruleset at run time;
-		// redgreen's own rules come from the embedded file mounted at /rules
-		network: true,
-		rules:   true,
+		// the registry ruleset ("--config auto") is pinned by redgreen
+		// and mounted in, so the container needs no network. redgreen's
+		// own rules come from the embedded file mounted at /rules.
+		rules:    true,
+		registry: true,
 		args: []string{
-			"scan", "--config", "auto", "--config", "/rules/" + rulesFile,
+			"scan", "--config", registryMount, "--config", "/rules/" + rulesFile,
 			"--sarif", "--output", "/out/opengrep.sarif", "/src",
 		},
 	},

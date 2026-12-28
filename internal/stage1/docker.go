@@ -2,11 +2,14 @@ package stage1
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Mount is a bind mount into the container. Source must be an absolute
@@ -102,8 +105,11 @@ func (d *cliDocker) pull(ctx context.Context, image string) error {
 }
 
 func (d *cliDocker) Run(ctx context.Context, opts RunOptions) error {
+	// A unique name lets a cancelled run remove its own container. Killing
+	// the docker client does not stop the container it started.
+	name := newContainerName()
 	args := []string{
-		"run", "--rm",
+		"run", "--rm", "--name", name,
 		"--user", d.user,
 		"--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges",
@@ -134,10 +140,32 @@ func (d *cliDocker) Run(ctx context.Context, opts RunOptions) error {
 		return fmt.Errorf("%w: %v", ErrNoDocker, err)
 	}
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		d.remove(name)
+	}
 	if err != nil {
 		return fmt.Errorf("docker run %s: %w: %s", opts.Image, err, lastLines(out, 5))
 	}
 	return nil
+}
+
+// remove force-deletes the one container called name. It runs on a fresh
+// context because the run's own context is already done.
+func (d *cliDocker) remove(name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+	defer cancel()
+	_ = exec.CommandContext(ctx, d.bin, "rm", "-f", name).Run()
+}
+
+const removeTimeout = 30 * time.Second
+
+// newContainerName returns a random name for one scanner container.
+func newContainerName() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand unavailable: " + err.Error())
+	}
+	return "redgreen-" + hex.EncodeToString(b)
 }
 
 // lastLines keeps the tail of a container's output. Progress bars

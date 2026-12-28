@@ -6,10 +6,21 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 )
 
 type key struct{}
+
+// writeMu serialises every line written by a step. Steps run side by side,
+// and a writer such as a strings.Builder is not safe for concurrent use.
+var writeMu sync.Mutex
+
+func emit(w io.Writer, format string, args ...any) {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	fmt.Fprintf(w, format, args...)
+}
 
 // every is how often a running step repeats that it is alive.
 var every = 10 * time.Second
@@ -28,7 +39,7 @@ func Start(ctx context.Context, label string) func(outcome string) {
 	}
 	start := time.Now()
 	took := func() time.Duration { return time.Since(start).Round(time.Second) }
-	fmt.Fprintf(w, "%s...\n", label)
+	emit(w, "%s...\n", label)
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	tick := time.NewTicker(every)
 	go func() {
@@ -39,13 +50,13 @@ func Start(ctx context.Context, label string) func(outcome string) {
 			case <-stop:
 				return
 			case <-tick.C:
-				fmt.Fprintf(w, "%s still running (%s)\n", label, took())
+				emit(w, "%s still running (%s)\n", label, took())
 			}
 		}
 	}()
 	return func(outcome string) {
 		close(stop)
 		<-stopped
-		fmt.Fprintf(w, "%s %s (%s)\n", label, outcome, took())
+		emit(w, "%s %s (%s)\n", label, outcome, took())
 	}
 }

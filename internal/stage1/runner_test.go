@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
@@ -18,6 +19,7 @@ type fakeDocker struct {
 	reports map[string]string // image -> SARIF written into /out
 	runErr  map[string]error  // image -> Run error
 	runs    []RunOptions
+	mu      sync.Mutex // Run is called from parallel scanners
 }
 
 func (f *fakeDocker) ImageDigest(_ context.Context, image string) (string, error) {
@@ -28,7 +30,9 @@ func (f *fakeDocker) ImageDigest(_ context.Context, image string) (string, error
 }
 
 func (f *fakeDocker) Run(_ context.Context, opts RunOptions) error {
+	f.mu.Lock()
 	f.runs = append(f.runs, opts)
+	f.mu.Unlock()
 	if err := f.runErr[opts.Image]; err != nil && f.reports[opts.Image] == "" {
 		return err
 	}
@@ -307,7 +311,9 @@ func TestRunnerTrivyCacheDefaultsToUserCacheDir(t *testing.T) {
 	}
 }
 
-func TestRunnerTrivyCacheFallsBackToProjectDir(t *testing.T) {
+// Without a user cache trivy is skipped rather than given a cache inside the
+// scanned project, where the scanners would read it.
+func TestRunnerTrivyNeedsUserCache(t *testing.T) {
 	t.Setenv("REDGREEN_CACHE_DIR", "")
 	t.Setenv("XDG_CACHE_HOME", "")
 	t.Setenv("HOME", "")
@@ -318,17 +324,18 @@ func TestRunnerTrivyCacheFallsBackToProjectDir(t *testing.T) {
 	}
 	r, projectDir := newTestRunner(t, fake, []toolSpec{{name: "trivy", image: "img/trivy:v1"}})
 
-	if _, err := r.Run(context.Background(), t.TempDir()); err != nil {
+	res, err := r.Run(context.Background(), t.TempDir())
+	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-
-	m, ok := mountFor(fake.runs, "img/trivy:v1", "/cache")
-	if !ok {
-		t.Fatal("trivy run missing /cache mount")
+	if fake.runsFor("img/trivy:v1") != 0 {
+		t.Fatal("trivy ran without a user cache")
 	}
-	want := filepath.Join(projectDir, ".redgreen", "cache", "trivy-db")
-	if m.Source != want {
-		t.Fatalf("cache source = %q, want %q", m.Source, want)
+	if len(res.Skipped) != 1 || res.Skipped[0].Tool != "trivy" {
+		t.Fatalf("Skipped = %v, want trivy", res.Skipped)
+	}
+	if _, err := os.Stat(filepath.Join(projectDir, ".redgreen", "cache", "trivy-db")); err == nil {
+		t.Fatal("trivy database directory created inside the project")
 	}
 }
 

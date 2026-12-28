@@ -16,10 +16,13 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
 	"github.com/Munawarhussain729/redgreen/internal/progress"
 	"github.com/Munawarhussain729/redgreen/internal/sarif"
+	"github.com/Munawarhussain729/redgreen/internal/usercache"
 )
 
 // Skip records a tool that produced no findings, and why.
@@ -33,6 +36,9 @@ type Result struct {
 	Findings []finding.Finding // deduplicated, fingerprinted, sorted
 	Skipped  []Skip
 	Ran      []string // tools that produced a report (cached counts)
+	// NotApplicable lists tools left out because the tree has nothing they
+	// check. That is not a skip: the scan is still complete without them.
+	NotApplicable []string
 }
 
 type Runner struct {
@@ -41,10 +47,21 @@ type Runner struct {
 	tools  []toolSpec
 	// commitHash resolves the scan target's HEAD; overridable in tests.
 	commitHash func(dir string) string
+	// fetchRegistry and now let tests stand in for the network and the clock
+	// behind the pinned opengrep ruleset, see registry.go.
+	fetchRegistry registryFetch
+	now           func() time.Time
 }
 
 func NewRunner(d DockerClient, c *Cache) *Runner {
-	return &Runner{docker: d, cache: c, tools: tools, commitHash: gitHead}
+	return &Runner{
+		docker:        d,
+		cache:         c,
+		tools:         tools,
+		commitHash:    gitHead,
+		fetchRegistry: fetchRegistryRules,
+		now:           time.Now,
+	}
 }
 
 // Run scans dir with every tool and returns the merged result.
@@ -63,17 +80,50 @@ func (r *Runner) Run(ctx context.Context, dir string) (*Result, error) {
 	commit := r.commitHash(src) + "\x00" + treeState(src)
 
 	res := &Result{}
+	active := make([]bool, len(r.tools))
 	for i, t := range r.tools {
-		done := progress.Start(ctx, fmt.Sprintf("scan: [%d/%d] %s", i+1, len(r.tools), t.name))
-		fs, err := r.runTool(ctx, t, src, commit)
-		if err != nil {
-			done("skipped")
-			res.Skipped = append(res.Skipped, Skip{Tool: t.name, Reason: err.Error()})
+		active[i] = t.appliesTo == nil || t.appliesTo(src)
+		if !active[i] {
+			res.NotApplicable = append(res.NotApplicable, t.name)
+		}
+	}
+
+	// Scanners are independent containers, so they run side by side. Results
+	// are merged in tool order below so the output does not depend on timing.
+	outs := make([]toolOutcome, len(r.tools))
+	sem := make(chan struct{}, maxParallelTools)
+	var wg sync.WaitGroup
+	for i, t := range r.tools {
+		if !active[i] {
 			continue
 		}
-		done("done")
+		wg.Add(1)
+		go func(i int, t toolSpec) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			done := progress.Start(ctx, fmt.Sprintf("scan: [%d/%d] %s", i+1, len(r.tools), t.name))
+			fs, err := r.runTool(ctx, t, src, commit)
+			if err != nil {
+				done("skipped")
+			} else {
+				done("done")
+			}
+			outs[i] = toolOutcome{findings: fs, err: err}
+		}(i, t)
+	}
+	wg.Wait()
+
+	for i, t := range r.tools {
+		if !active[i] {
+			continue
+		}
+		if outs[i].err != nil {
+			res.Skipped = append(res.Skipped, Skip{Tool: t.name, Reason: outs[i].err.Error()})
+			continue
+		}
 		res.Ran = append(res.Ran, t.name)
-		res.Findings = append(res.Findings, fs...)
+		res.Findings = append(res.Findings, outs[i].findings...)
 	}
 	// later stages read these paths on the host, so drop the container
 	// mount prefix before anything is stored
@@ -84,6 +134,15 @@ func (r *Runner) Run(ctx context.Context, dir string) (*Result, error) {
 	res.Findings = dropExampleKeyFindings(src, res.Findings)
 	res.Findings = Dedup(res.Findings)
 	return res, nil
+}
+
+// maxParallelTools caps how many scanner containers run at once. Each one
+// may take 2 GB, so the cap keeps the whole run inside a laptop's memory.
+const maxParallelTools = 3
+
+type toolOutcome struct {
+	findings []finding.Finding
+	err      error
 }
 
 // runTool returns the tool's findings; the error is the skip reason.
@@ -97,6 +156,15 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	version := t.version() + "+r4"
 	if t.rules {
 		version += "+rules." + rulesVersion()
+	}
+	var registryPath string
+	if t.registry {
+		path, digest, err := r.pinRegistry(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("registry rules unavailable: %w", err)
+		}
+		registryPath = path
+		version += "+registry." + digest
 	}
 	if fs, ok := r.cache.Load(commit, t.name, version, digest); ok {
 		return fs, nil
@@ -149,6 +217,9 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 			return nil, err
 		}
 		mounts = append(mounts, clean...)
+	}
+	if t.registry {
+		mounts = append(mounts, Mount{Source: registryPath, Target: registryMount, ReadOnly: true})
 	}
 
 	runErr := r.docker.Run(ctx, RunOptions{
@@ -220,17 +291,26 @@ func (r *Runner) mounts(t toolSpec, src, outDir, rulesDir string) []Mount {
 }
 
 func (r *Runner) trivyDBDir() (string, error) {
-	if dir := os.Getenv("REDGREEN_CACHE_DIR"); dir != "" {
-		return filepath.Join(dir, "trivy-db"), nil
+	root, err := r.cacheRoot()
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve trivy cache dir: %w", err)
 	}
-	base, err := os.UserCacheDir()
-	if err == nil && base != "" {
-		return filepath.Join(base, "redgreen", "trivy-db"), nil
+	return filepath.Join(root, "trivy-db"), nil
+}
+
+// cacheRoot is redgreen's user cache. It never falls back to the scanned
+// project, which the scanners read and an attacker may control.
+func (r *Runner) cacheRoot() (string, error) {
+	return usercache.Root()
+}
+
+// pinRegistry returns the pinned opengrep registry ruleset and its digest.
+func (r *Runner) pinRegistry(ctx context.Context) (string, string, error) {
+	root, err := r.cacheRoot()
+	if err != nil {
+		return "", "", err
 	}
-	if r.cache != nil && r.cache.dir != "" {
-		return filepath.Join(r.cache.dir, "trivy-db"), nil
-	}
-	return "", fmt.Errorf("cannot resolve trivy cache dir")
+	return pinRegistryRules(ctx, filepath.Join(root, "opengrep-registry"), r.now(), r.fetchRegistry)
 }
 
 // collectSARIF parses every *.sarif file a tool dropped in its out dir
@@ -296,6 +376,12 @@ func dropStateFindings(found []finding.Finding) []finding.Finding {
 		out = append(out, f)
 	}
 	return out
+}
+
+// TreeKey names the state of a scanned tree: its HEAD commit plus the file
+// fingerprint. Scan results and triage verdicts are both keyed on it.
+func TreeKey(dir string) string {
+	return gitHead(dir) + "\x00" + treeState(dir)
 }
 
 func gitHead(dir string) string {

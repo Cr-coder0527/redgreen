@@ -310,6 +310,10 @@ will vary with project size and network speed.
   opengrep's ignore files were not honoured in testing either, so do not rely on them. To accept
   a finding, use the redgreen baseline (`redgreen baseline`).
   A committed secret under `.redgreen/` is still reported.
+- `triage` reuses an earlier AI verdict for a finding whose redacted context, model and prompt
+  version are unchanged. Verdicts are kept in redgreen's user cache, not in the project, so a
+  committed file cannot dismiss a finding. A verdict can outlive a change to code outside the
+  finding's context, so use `triage` again after such a change.
 - Secret values are not written under `.redgreen/`: findings, proofs, triage state, reports
   and generated tests hold a `<redacted>` placeholder in place of a detected value. State
   written by 0.5.1 may still hold one, so delete `.redgreen/` and run `scan`, `prove` and

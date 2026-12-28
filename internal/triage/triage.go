@@ -31,6 +31,16 @@ type Options struct {
 	// Context returns extra source context for a finding, such as the
 	// surrounding function or config lines. It may return an empty string.
 	Context func(finding.Finding) string
+	// Verdicts reuses verdicts from earlier runs and records new ones. Nil
+	// reuses nothing. Model names the judging model and RemoteModel the remote
+	// tier of RunTiered; both are part of the verdict key.
+	Verdicts    *VerdictCache
+	Model       string
+	RemoteModel string
+	// Tree names the scanned tree state (see stage1.TreeKey). The model may
+	// read any file in the tree, so it is part of the verdict key. Empty
+	// disables verdict reuse: an unknown state cannot be shown unchanged.
+	Tree string
 }
 
 func (o Options) withDefaults() Options {
@@ -48,6 +58,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.Context == nil {
 		o.Context = func(finding.Finding) string { return "" }
+	}
+	if o.Tree == "" {
+		o.Verdicts = nil
 	}
 	return o
 }
@@ -115,7 +128,9 @@ func RunTiered(ctx context.Context, local, remote adapter.CliAdapter, findings [
 	for j, i := range idx {
 		sub[j] = res.Findings[i]
 	}
-	remoteRes := runBatches(ctx, remote, sub, opt, applyVerdicts)
+	ropt := opt
+	ropt.Model = opt.RemoteModel
+	remoteRes := runBatches(ctx, remote, sub, ropt, applyVerdicts)
 	for j, i := range idx {
 		res.Findings[i] = remoteRes.Findings[j]
 	}
@@ -163,21 +178,39 @@ func judge(ctx context.Context, a adapter.CliAdapter, findings []finding.Finding
 	copy(out, findings)
 	res := Result{Findings: out}
 
+	// Each prompt item is built once: it is what the model reads and what the
+	// verdict cache is keyed on. A verdict reused from an earlier run is
+	// applied here, and only the other findings are sent.
+	items := make([]promptFinding, len(out))
+	keys := make([]string, len(out))
+	var pending []int
+	for i := range out {
+		items[i] = promptItem(out[i], opt)
+		keys[i] = verdictKey(opt.Model, opt.Tree, items[i])
+		if v, ok := opt.Verdicts.load(keys[i]); ok && v.ID == out[i].ID {
+			apply(out[i:i+1], map[string]verdict{v.ID: v})
+			continue
+		}
+		pending = append(pending, i)
+	}
+
 	calls := 0
-	batches := min((len(out)+opt.BatchSize-1)/opt.BatchSize, opt.MaxCalls)
-	for i := 0; i < len(out); i += opt.BatchSize {
+	batches := min((len(pending)+opt.BatchSize-1)/opt.BatchSize, opt.MaxCalls)
+	for start := 0; start < len(pending); start += opt.BatchSize {
 		if calls >= opt.MaxCalls {
 			break
 		}
-		end := i + opt.BatchSize
-		if end > len(out) {
-			end = len(out)
+		idx := pending[start:min(start+opt.BatchSize, len(pending))]
+		batch := make([]finding.Finding, len(idx))
+		batchItems := make([]promptFinding, len(idx))
+		for j, i := range idx {
+			batch[j] = out[i]
+			batchItems[j] = items[i]
 		}
-		batch := out[i:end]
 		calls++
 
 		done := progress.Start(ctx, fmt.Sprintf("triage: %s batch %d/%d", a.Name(), calls, batches))
-		verdicts, err := runBatch(ctx, a, batch, opt)
+		verdicts, err := runBatch(ctx, a, batchItems, opt)
 		if err != nil {
 			done("failed")
 			if errors.Is(err, adapter.ErrQuota) {
@@ -187,7 +220,13 @@ func judge(ctx context.Context, a adapter.CliAdapter, findings []finding.Finding
 			continue
 		}
 		done("done")
-		apply(out[i:end], verdicts)
+		apply(batch, verdicts)
+		for j, i := range idx {
+			out[i] = batch[j]
+			if v, ok := verdicts[batch[j].ID]; ok {
+				opt.Verdicts.save(keys[i], v)
+			}
+		}
 	}
 
 	return res
@@ -195,8 +234,8 @@ func judge(ctx context.Context, a adapter.CliAdapter, findings []finding.Finding
 
 type applyFunc func(batch []finding.Finding, verdicts map[string]verdict)
 
-func runBatch(ctx context.Context, a adapter.CliAdapter, batch []finding.Finding, opt Options) (map[string]verdict, error) {
-	prompt := buildPrompt(batch, opt)
+func runBatch(ctx context.Context, a adapter.CliAdapter, items []promptFinding, opt Options) (map[string]verdict, error) {
+	prompt := buildPrompt(items)
 
 	resp, err := a.Run(ctx, adapter.Request{
 		Prompt:   prompt,
@@ -253,33 +292,33 @@ func promptLocation(l finding.Location) finding.Location {
 	return l
 }
 
-func buildPrompt(batch []finding.Finding, opt Options) string {
-	type promptFinding struct {
-		ID       string           `json:"id"`
-		Tool     string           `json:"tool"`
-		RuleID   string           `json:"ruleId"`
-		Title    string           `json:"title"`
-		Message  string           `json:"message"`
-		Severity string           `json:"severity"`
-		Location finding.Location `json:"location"`
-		Context  string           `json:"context,omitempty"`
-	}
+// promptFinding is one finding as the model sees it. Every field is redacted
+// or bounded, so the item is also the text a verdict is keyed on.
+type promptFinding struct {
+	ID       string           `json:"id"`
+	Tool     string           `json:"tool"`
+	RuleID   string           `json:"ruleId"`
+	Title    string           `json:"title"`
+	Message  string           `json:"message"`
+	Severity string           `json:"severity"`
+	Location finding.Location `json:"location"`
+	Context  string           `json:"context,omitempty"`
+}
 
-	items := make([]promptFinding, 0, len(batch))
-	for _, f := range batch {
-		ctxText := opt.Context(f)
-		items = append(items, promptFinding{
-			ID:       f.ID,
-			Tool:     f.Tool,
-			RuleID:   promptText(f.RuleID),
-			Title:    promptText(Redact(scrub.Snippet(f.Title))),
-			Message:  promptText(Redact(f.Message)),
-			Severity: string(f.Severity),
-			Location: promptLocation(f.Location),
-			Context:  Redact(ctxText),
-		})
+func promptItem(f finding.Finding, opt Options) promptFinding {
+	return promptFinding{
+		ID:       f.ID,
+		Tool:     f.Tool,
+		RuleID:   promptText(f.RuleID),
+		Title:    promptText(Redact(scrub.Snippet(f.Title))),
+		Message:  promptText(Redact(f.Message)),
+		Severity: string(f.Severity),
+		Location: promptLocation(f.Location),
+		Context:  Redact(opt.Context(f)),
 	}
+}
 
+func buildPrompt(items []promptFinding) string {
 	payload, _ := json.Marshal(items)
 
 	var b strings.Builder
