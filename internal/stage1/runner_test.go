@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
@@ -18,6 +19,7 @@ type fakeDocker struct {
 	reports map[string]string // image -> SARIF written into /out
 	runErr  map[string]error  // image -> Run error
 	runs    []RunOptions
+	mu      sync.Mutex // Run is called from parallel scanners
 }
 
 func (f *fakeDocker) ImageDigest(_ context.Context, image string) (string, error) {
@@ -28,7 +30,9 @@ func (f *fakeDocker) ImageDigest(_ context.Context, image string) (string, error
 }
 
 func (f *fakeDocker) Run(_ context.Context, opts RunOptions) error {
+	f.mu.Lock()
 	f.runs = append(f.runs, opts)
+	f.mu.Unlock()
 	if err := f.runErr[opts.Image]; err != nil && f.reports[opts.Image] == "" {
 		return err
 	}

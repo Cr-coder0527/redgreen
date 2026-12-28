@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
 	"github.com/Munawarhussain729/redgreen/internal/progress"
@@ -62,18 +63,37 @@ func (r *Runner) Run(ctx context.Context, dir string) (*Result, error) {
 	// the key covers uncommitted and ignored files too
 	commit := r.commitHash(src) + "\x00" + treeState(src)
 
+	// Scanners are independent containers, so they run side by side. Results
+	// are merged in tool order below so the output does not depend on timing.
+	outs := make([]toolOutcome, len(r.tools))
+	sem := make(chan struct{}, maxParallelTools)
+	var wg sync.WaitGroup
+	for i, t := range r.tools {
+		wg.Add(1)
+		go func(i int, t toolSpec) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			done := progress.Start(ctx, fmt.Sprintf("scan: [%d/%d] %s", i+1, len(r.tools), t.name))
+			fs, err := r.runTool(ctx, t, src, commit)
+			if err != nil {
+				done("skipped")
+			} else {
+				done("done")
+			}
+			outs[i] = toolOutcome{findings: fs, err: err}
+		}(i, t)
+	}
+	wg.Wait()
+
 	res := &Result{}
 	for i, t := range r.tools {
-		done := progress.Start(ctx, fmt.Sprintf("scan: [%d/%d] %s", i+1, len(r.tools), t.name))
-		fs, err := r.runTool(ctx, t, src, commit)
-		if err != nil {
-			done("skipped")
-			res.Skipped = append(res.Skipped, Skip{Tool: t.name, Reason: err.Error()})
+		if outs[i].err != nil {
+			res.Skipped = append(res.Skipped, Skip{Tool: t.name, Reason: outs[i].err.Error()})
 			continue
 		}
-		done("done")
 		res.Ran = append(res.Ran, t.name)
-		res.Findings = append(res.Findings, fs...)
+		res.Findings = append(res.Findings, outs[i].findings...)
 	}
 	// later stages read these paths on the host, so drop the container
 	// mount prefix before anything is stored
@@ -84,6 +104,15 @@ func (r *Runner) Run(ctx context.Context, dir string) (*Result, error) {
 	res.Findings = dropExampleKeyFindings(src, res.Findings)
 	res.Findings = Dedup(res.Findings)
 	return res, nil
+}
+
+// maxParallelTools caps how many scanner containers run at once. Each one
+// may take 2 GB, so the cap keeps the whole run inside a laptop's memory.
+const maxParallelTools = 3
+
+type toolOutcome struct {
+	findings []finding.Finding
+	err      error
 }
 
 // runTool returns the tool's findings; the error is the skip reason.
