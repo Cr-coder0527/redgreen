@@ -51,7 +51,7 @@ func Dedup(fs []finding.Finding) []finding.Finding {
 		if len(idx) < 2 {
 			continue
 		}
-		if strings.HasPrefix(k, kindSecret) && (sameToolTwice(fs, idx) || severalOnLine(fs, idx)) {
+		if strings.HasPrefix(k, kindSecret) && ambiguousSecretLine(fs, idx) {
 			continue
 		}
 		for _, i := range idx[1:] {
@@ -93,11 +93,33 @@ func Dedup(fs []finding.Finding) []finding.Finding {
 	return out
 }
 
+// ambiguousSecretLine reports whether a line's secret findings may name
+// different secrets, in which case they are not merged. A snippet that shows
+// two values is proof of that. Without snippets, one scanner reporting twice
+// is the only sign, so a snippet that shows a single value for each finding
+// settles it: the reports are one secret seen by overlapping rules.
+func ambiguousSecretLine(fs []finding.Finding, idx []int) bool {
+	if severalOnLine(fs, idx) {
+		return true
+	}
+	return sameToolTwice(fs, idx) && !hasSnippet(fs, idx)
+}
+
 // severalOnLine reports whether a snippet shows more than one secret, in which
 // case two scanners may each be reporting a different one.
 func severalOnLine(fs []finding.Finding, idx []int) bool {
 	for _, i := range idx {
 		if strings.Count(scrub.Snippet(fs[i].Properties["snippet"]), scrub.Placeholder) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSnippet reports whether any finding in idx carries a code snippet.
+func hasSnippet(fs []finding.Finding, idx []int) bool {
+	for _, i := range idx {
+		if fs[i].Properties["snippet"] != "" {
 			return true
 		}
 	}

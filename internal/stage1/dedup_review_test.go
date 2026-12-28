@@ -51,3 +51,16 @@ func TestDependencyIDSurvivesScannerSetAndRoundTrip(t *testing.T) {
 		t.Errorf("ids differ by scanner set: %v", ids)
 	}
 }
+
+// One secret reported by gitleaks and by two overlapping opengrep rules is
+// one finding: each snippet shows a single value, so the reports agree.
+func TestDedupMergesOneSecretReportedByTwoRulesOfOneScanner(t *testing.T) {
+	got := Dedup([]finding.Finding{
+		secretAt("gitleaks", "generic-api-key", "<redacted>"),
+		secretAt("opengrep", "generic.secrets.password", `password = "<redacted>"`),
+		secretAt("opengrep", "generic.secrets.hardcoded", `password = "<redacted>"`),
+	})
+	if len(got) != 1 {
+		t.Fatalf("got %d findings for one secret, want 1: %+v", len(got), got)
+	}
+}
