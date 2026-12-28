@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Munawarhussain729/redgreen/internal/finding"
 	"github.com/Munawarhussain729/redgreen/internal/progress"
@@ -42,10 +43,21 @@ type Runner struct {
 	tools  []toolSpec
 	// commitHash resolves the scan target's HEAD; overridable in tests.
 	commitHash func(dir string) string
+	// fetchRegistry and now let tests stand in for the network and the clock
+	// behind the pinned opengrep ruleset, see registry.go.
+	fetchRegistry registryFetch
+	now           func() time.Time
 }
 
 func NewRunner(d DockerClient, c *Cache) *Runner {
-	return &Runner{docker: d, cache: c, tools: tools, commitHash: gitHead}
+	return &Runner{
+		docker:        d,
+		cache:         c,
+		tools:         tools,
+		commitHash:    gitHead,
+		fetchRegistry: fetchRegistryRules,
+		now:           time.Now,
+	}
 }
 
 // Run scans dir with every tool and returns the merged result.
@@ -127,6 +139,15 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 	if t.rules {
 		version += "+rules." + rulesVersion()
 	}
+	var registryPath string
+	if t.registry {
+		path, digest, err := r.pinRegistry(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("registry rules unavailable: %w", err)
+		}
+		registryPath = path
+		version += "+registry." + digest
+	}
 	if fs, ok := r.cache.Load(commit, t.name, version, digest); ok {
 		return fs, nil
 	}
@@ -178,6 +199,9 @@ func (r *Runner) runTool(ctx context.Context, t toolSpec, src, commit string) ([
 			return nil, err
 		}
 		mounts = append(mounts, clean...)
+	}
+	if t.registry {
+		mounts = append(mounts, Mount{Source: registryPath, Target: registryMount, ReadOnly: true})
 	}
 
 	runErr := r.docker.Run(ctx, RunOptions{
@@ -249,17 +273,36 @@ func (r *Runner) mounts(t toolSpec, src, outDir, rulesDir string) []Mount {
 }
 
 func (r *Runner) trivyDBDir() (string, error) {
+	root, err := r.cacheRoot()
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve trivy cache dir: %w", err)
+	}
+	return filepath.Join(root, "trivy-db"), nil
+}
+
+// cacheRoot is redgreen's user cache: REDGREEN_CACHE_DIR, else the OS cache
+// directory, else the project's own cache directory.
+func (r *Runner) cacheRoot() (string, error) {
 	if dir := os.Getenv("REDGREEN_CACHE_DIR"); dir != "" {
-		return filepath.Join(dir, "trivy-db"), nil
+		return dir, nil
 	}
 	base, err := os.UserCacheDir()
 	if err == nil && base != "" {
-		return filepath.Join(base, "redgreen", "trivy-db"), nil
+		return filepath.Join(base, "redgreen"), nil
 	}
 	if r.cache != nil && r.cache.dir != "" {
-		return filepath.Join(r.cache.dir, "trivy-db"), nil
+		return r.cache.dir, nil
 	}
-	return "", fmt.Errorf("cannot resolve trivy cache dir")
+	return "", fmt.Errorf("no cache directory")
+}
+
+// pinRegistry returns the pinned opengrep registry ruleset and its digest.
+func (r *Runner) pinRegistry(ctx context.Context) (string, string, error) {
+	root, err := r.cacheRoot()
+	if err != nil {
+		return "", "", err
+	}
+	return pinRegistryRules(ctx, filepath.Join(root, "opengrep-registry"), r.now(), r.fetchRegistry)
 }
 
 // collectSARIF parses every *.sarif file a tool dropped in its out dir
